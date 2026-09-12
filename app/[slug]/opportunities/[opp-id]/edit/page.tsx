@@ -53,6 +53,7 @@ export default function EditOpportunityPage({
     salary: "",
     application_link: "",
     contact_email: "",
+    application_method: "dashboard",
     work_mode: "Hybrid",
     employment_type: "Full-Time",
     country: "",
@@ -81,6 +82,7 @@ export default function EditOpportunityPage({
       salary: data.salary || "",
       application_link: data.application_link || "",
       contact_email: data.contact_email || "",
+      application_method: data.application_method || "dashboard",
       work_mode: data.work_mode || "Hybrid",
       employment_type: data.employment_type || "Full-Time",
       country: data.country || "",
@@ -331,6 +333,25 @@ export default function EditOpportunityPage({
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                <Mail className="w-4 h-4 inline mr-1" /> Receive Applications
+              </label>
+              <select
+                value={formData.application_method}
+                onChange={(e) => setFormData({ ...formData, application_method: e.target.value })}
+                className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-[#3182ce]/20 focus:border-[#3182ce] outline-none bg-white"
+              >
+                <option value="dashboard">Dashboard</option>
+                <option value="email">Email</option>
+              </select>
+              <p className="text-xs text-gray-500 mt-1.5">
+                {formData.application_method === "email"
+                  ? "Applications are emailed to the Contact Email below (or the company profile email if none is set)."
+                  : "Applications appear in your dashboard for review."}
+              </p>
             </div>
 
             <div className="grid sm:grid-cols-2 gap-4">

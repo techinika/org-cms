@@ -331,6 +331,24 @@ export default function OpportunityPage({
                 </dd>
               </div>
             )}
+            {opportunity.application_method && (
+              <div>
+                <dt className="text-sm text-gray-500">Applications</dt>
+                <dd className="text-sm font-medium text-gray-900">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                      opportunity.application_method === "email"
+                        ? "bg-purple-100 text-purple-700"
+                        : "bg-blue-100 text-blue-700"
+                    }`}
+                  >
+                    {opportunity.application_method === "email"
+                      ? "Via Email"
+                      : "Dashboard"}
+                  </span>
+                </dd>
+              </div>
+            )}
           </dl>
         </div>
       </div>
