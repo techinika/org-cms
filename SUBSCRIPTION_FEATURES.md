@@ -105,7 +105,7 @@ The platform sends automated emails for subscription events:
 ### Email Service (`/api/send-email`)
 - POST endpoint for sending application-related emails (session-guarded, `401` when unauthenticated)
 - Used by the applications dashboard when updating applicant status
-- Emails are proxied to the comms worker (Resend) from `no-reply@techinika.com` — no SMTP server needed
+- Emails are proxied to the comms worker (Amazon SES) from `no-reply@techinika.com` — no SMTP server needed
 
 ## Database Schema
 

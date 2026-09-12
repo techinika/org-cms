@@ -271,14 +271,13 @@ Open [http://localhost:3001](http://localhost:3001) in your browser.
 
 ## Environment Variables
 
-### Email (sent via comms worker)
+### Email (sent via comms worker / Amazon SES)
 Transactional email (application status updates) is sent through the comms worker from
 `no-reply@techinika.com`. `support@techinika.com` / `editorial@techinika.com` are user-facing
 contact addresses only.
 ```
 NEXT_PUBLIC_COMMS_WORKER_URL=http://localhost:8789
 WORKER_API_KEY=
-RESEND_FROM="Techinika <no-reply@techinika.com>"
 ```
 
 ### Navigation Routes

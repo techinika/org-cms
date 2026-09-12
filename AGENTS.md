@@ -190,7 +190,7 @@ The backend is split into separate Cloudflare Workers (lives in the `techinika-w
   - Port: 8787
 - **ai-worker** (`ai-worker/`) — Gemini: applicant comparison, content generation, article summaries
   - Port: 8788
-- **comms-worker** (`comms-worker/`) — transactional email via Resend from `no-reply@techinika.com`
+- **comms-worker** (`comms-worker/`) — transactional email via Amazon SES from `no-reply@techinika.com`
   - Port: 8789
 - **comms-consumer** (`comms-consumer/`) — Cloudflare Queues consumer for campaign email (no HTTP route)
 - **uploads-worker** (`uploads-worker/`) — uploads to R2 served from `assets.techinika.com`
