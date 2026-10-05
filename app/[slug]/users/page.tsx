@@ -22,7 +22,7 @@ import ConfirmationModal from "@/components/ui/ConfirmationModal";
 import { useToast } from "@/components/ui/Toast";
 import AuthorAvatar from "@/components/ui/AuthorAvatar";
 
-const ROLES = ["manager", "events_manager", "opportunities_manager"] as const;
+const ROLES = ["creator", "manager", "events_manager", "opportunities_manager"] as const;
 
 export default function CompanyUsersPage({
   params,
@@ -133,7 +133,7 @@ export default function CompanyUsersPage({
     }
   };
 
-  const canManage = currentUserCompany?.role === "manager" && (currentUserCompany?.status === "accepted" || currentUserCompany?.status === "active");
+  const canManage = (currentUserCompany?.role === "manager" || currentUserCompany?.role === "creator") && (currentUserCompany?.status === "accepted" || currentUserCompany?.status === "active");
 
   const pendingUsers = users.filter(u => u.status === "confirmation_pending");
   const acceptedUsers = users.filter(u => u.status === "accepted" || u.status === "active");
