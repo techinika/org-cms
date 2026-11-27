@@ -54,10 +54,46 @@ export function useAuth(requireAuth = true): AuthState & { refresh: () => Promis
   }, [requireAuth]);
 
   useEffect(() => {
+    let cancelled = false;
     mountedRef.current = true;
-    fetchAuth();
-    return () => { mountedRef.current = false; };
-  }, [fetchAuth]);
+
+    async function loadAuth() {
+      try {
+        const result = await checkAuthClient();
+        if (cancelled || !mountedRef.current) return;
+
+        if (!result.authenticated || !result.user) {
+          if (requireAuth) {
+            window.location.replace(getAuthRedirectUrl());
+            return;
+          }
+          setState({ user: null, profilePicture: null, isLoading: false, isAuthenticated: false, isAdmin: false });
+          return;
+        }
+
+        setState({
+          user: result.user,
+          profilePicture: result.profilePicture,
+          isLoading: false,
+          isAuthenticated: true,
+          isAdmin: result.isAdmin || false,
+        });
+      } catch {
+        if (cancelled || !mountedRef.current) return;
+        if (requireAuth) {
+          window.location.replace(getAuthRedirectUrl());
+        } else {
+          setState({ user: null, profilePicture: null, isLoading: false, isAuthenticated: false, isAdmin: false });
+        }
+      }
+    }
+
+    loadAuth();
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+    };
+  }, [requireAuth]);
 
   return { ...state, refresh: fetchAuth };
 }

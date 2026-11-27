@@ -4,17 +4,22 @@ import { useState, useEffect } from "react";
 import { use } from "react";
 import Link from "next/link";
 import {
-  Building2,
   Loader2,
-  ArrowLeft,
   CheckCircle,
   XCircle,
   Users,
   Clock,
   UserCheck,
+  Trash2,
 } from "lucide-react";
-import { FeaturedStartup, UserCompany } from "@/types/company";
-import { getCompanyBySlug, getCompanyUsers, updateCompanyUser, isUserCompanyMember } from "@/lib/worker";
+import { FeaturedStartup, UserCompany, UserCompanyRole } from "@/types/company";
+import {
+  getCompanyBySlug,
+  getCompanyUsers,
+  updateCompanyUser,
+  removeUserCompany,
+  isUserCompanyMember,
+} from "@/lib/worker";
 import { checkAuthClient, getAuthRedirectUrl } from "@/lib/auth-client";
 import Navbar from "@/components/parts/Navbar";
 import Breadcrumb from "@/components/parts/Breadcrumb";
@@ -22,7 +27,7 @@ import ConfirmationModal from "@/components/ui/ConfirmationModal";
 import { useToast } from "@/components/ui/Toast";
 import AuthorAvatar from "@/components/ui/AuthorAvatar";
 
-const ROLES = ["creator", "manager", "events_manager", "opportunities_manager"] as const;
+const ROLES = ["creator", "manager", "events_manager", "opportunities_manager", "employee"] as const;
 
 export default function CompanyUsersPage({
   params,
@@ -35,6 +40,7 @@ export default function CompanyUsersPage({
   const [users, setUsers] = useState<UserCompany[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [currentUserCompany, setCurrentUserCompany] = useState<UserCompany | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
@@ -44,21 +50,16 @@ export default function CompanyUsersPage({
     userName: string | null;
     role?: string;
   }>({ open: false, type: "accept", userCompanyId: null, userName: null, role: "manager" });
+  const [confirmRemove, setConfirmRemove] = useState<{
+    open: boolean;
+    userCompany: UserCompany | null;
+  }>({ open: false, userCompany: null });
+  const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [selectedRole, setSelectedRole] = useState<typeof ROLES[number]>("manager");
   const [isMember, setIsMember] = useState<boolean | null>(null);
 
-  const checkAuth = async () => {
-    const authResult = await checkAuthClient();
-    if (!authResult.authenticated || !authResult.user) {
-      window.location.replace(getAuthRedirectUrl());
-      return;
-    }
-    setCurrentUserId(authResult.user.id);
-    await fetchData(authResult.user.id);
-  };
-
-  const fetchData = async (userId?: string) => {
+  const fetchData = async (userId?: string, userIsAdmin = isAdmin) => {
     setIsLoading(true);
     const { data: companyData, error: companyError } = await getCompanyBySlug(slug);
     if (companyError || !companyData) {
@@ -69,7 +70,7 @@ export default function CompanyUsersPage({
     setCompany(companyData);
 
     if (userId) {
-      const { isMember: member } = await isUserCompanyMember(userId, companyData.id);
+      const { isMember: member } = await isUserCompanyMember(userId, companyData.id, userIsAdmin);
       setIsMember(member);
       if (!member) {
         setError("You are not a member of this company");
@@ -90,7 +91,54 @@ export default function CompanyUsersPage({
   };
 
   useEffect(() => {
-    checkAuth();
+    let cancelled = false;
+
+    async function init() {
+      const authResult = await checkAuthClient();
+      if (cancelled) return;
+      if (!authResult.authenticated || !authResult.user) {
+        window.location.replace(getAuthRedirectUrl());
+        return;
+      }
+      const userId = authResult.user.id;
+      const userIsAdmin = Boolean(authResult.isAdmin);
+      setCurrentUserId(userId);
+      setIsAdmin(userIsAdmin);
+
+      const { data: companyData, error: companyError } = await getCompanyBySlug(slug);
+      if (cancelled) return;
+      if (companyError || !companyData) {
+        setError("Company not found");
+        setIsLoading(false);
+        return;
+      }
+      setCompany(companyData);
+
+      const { isMember: member } = await isUserCompanyMember(userId, companyData.id, userIsAdmin);
+      if (cancelled) return;
+      setIsMember(member);
+      if (!member) {
+        setError("You are not a member of this company");
+        setIsLoading(false);
+        return;
+      }
+
+      const { data: usersData, error: usersError } = await getCompanyUsers(companyData.id);
+      if (cancelled) return;
+      if (usersError) {
+        setError("Failed to fetch users");
+      } else {
+        setUsers(usersData || []);
+        const myAssociation = usersData?.find(u => u.user_id === userId);
+        setCurrentUserCompany(myAssociation || null);
+      }
+      setIsLoading(false);
+    }
+
+    init();
+    return () => {
+      cancelled = true;
+    };
   }, [slug]);
 
   const handleAction = (userCompany: UserCompany, action: "accept" | "reject") => {
@@ -124,7 +172,7 @@ export default function CompanyUsersPage({
         showToast("User rejected", "success");
       }
       setConfirmAction({ open: false, type: "accept", userCompanyId: null, userName: null });
-      await fetchData();
+      await fetchData(currentUserId || undefined, isAdmin);
     } catch (err) {
       console.error("Failed to process action:", err);
       showToast("Failed to process request", "error");
@@ -133,7 +181,37 @@ export default function CompanyUsersPage({
     }
   };
 
-  const canManage = (currentUserCompany?.role === "manager" || currentUserCompany?.role === "creator") && (currentUserCompany?.status === "accepted" || currentUserCompany?.status === "active");
+  const handleRoleChange = async (uc: UserCompany, nextRole: UserCompanyRole) => {
+    setUpdatingRoleId(uc.id);
+    const { error } = await updateCompanyUser(uc.id, { role: nextRole });
+    setUpdatingRoleId(null);
+    if (error) {
+      showToast("Failed to update user role", "error");
+      return;
+    }
+    setUsers((prev) => prev.map((item) => (item.id === uc.id ? { ...item, role: nextRole } : item)));
+    showToast("User role updated", "success");
+  };
+
+  const handleConfirmRemoveMember = async () => {
+    const target = confirmRemove.userCompany;
+    if (!target || !target.user_id || !company) return;
+    setIsProcessing(true);
+    const { error } = await removeUserCompany(target.user_id, company.id);
+    setIsProcessing(false);
+    setConfirmRemove({ open: false, userCompany: null });
+    if (error) {
+      showToast("Failed to remove member", "error");
+      return;
+    }
+    showToast("Member removed from company", "success");
+    await fetchData(currentUserId || undefined, isAdmin);
+  };
+
+  const canManage =
+    isAdmin ||
+    ((currentUserCompany?.role === "manager" || currentUserCompany?.role === "creator") &&
+      (currentUserCompany?.status === "accepted" || currentUserCompany?.status === "active"));
 
   const pendingUsers = users.filter(u => u.status === "confirmation_pending");
   const acceptedUsers = users.filter(u => u.status === "accepted" || u.status === "active");
@@ -240,7 +318,7 @@ export default function CompanyUsersPage({
           ) : (
             <div className="bg-white rounded-2xl border border-gray-200 divide-y divide-gray-200">
               {acceptedUsers.map((uc) => (
-                <div key={uc.id} className="p-4 flex items-center justify-between">
+                <div key={uc.id} className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <AuthorAvatar imageRef={uc.author?.image_ref} name={uc.author?.name} />
                     <div>
@@ -254,9 +332,39 @@ export default function CompanyUsersPage({
                       </p>
                     </div>
                   </div>
-                  <span className="text-sm px-3 py-1 bg-gray-100 text-gray-700 rounded-full capitalize">
-                    {uc.role?.replace("_", " ") || "member"}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {canManage ? (
+                      <>
+                        <select
+                          aria-label={`Role for ${uc.author?.name || "member"}`}
+                          value={uc.role || "employee"}
+                          disabled={updatingRoleId === uc.id}
+                          onChange={(e) => handleRoleChange(uc, e.target.value as UserCompanyRole)}
+                          className="text-sm px-3 py-1.5 bg-gray-50 border border-gray-200 text-gray-700 rounded-lg capitalize focus:outline-none focus:ring-2 focus:ring-[#3182ce]/20 focus:border-[#3182ce]"
+                        >
+                          {ROLES.map((r) => (
+                            <option key={r} value={r}>
+                              {r.replace(/_/g, " ")}
+                            </option>
+                          ))}
+                        </select>
+                        {uc.user_id && uc.user_id !== currentUserId && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemove({ open: true, userCompany: uc })}
+                            className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                            aria-label={`Remove ${uc.author?.name || "member"}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-sm px-3 py-1 bg-gray-100 text-gray-700 rounded-full capitalize">
+                        {uc.role?.replace(/_/g, " ") || "member"}
+                      </span>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -265,16 +373,21 @@ export default function CompanyUsersPage({
       </div>
 
       <ConfirmationModal
-        isOpen={confirmAction.open}
-        title={confirmAction.type === "accept" ? "Accept User" : "Reject User"}
-        message={
-          confirmAction.type === "accept"
-            ? `Are you sure you want to accept "${confirmAction.userName}"? Select a role for this user:`
-            : `Are you sure you want to reject "${confirmAction.userName}"?`
-        }
-        confirmLabel={confirmAction.type === "accept" ? "Accept" : "Reject"}
+        isOpen={confirmAction.open && confirmAction.type === "reject"}
+        title="Reject User"
+        message={`Are you sure you want to reject "${confirmAction.userName}"?`}
+        confirmLabel="Reject"
         onConfirm={processAction}
         onCancel={() => setConfirmAction({ open: false, type: "accept", userCompanyId: null, userName: null })}
+      />
+
+      <ConfirmationModal
+        isOpen={confirmRemove.open}
+        title="Remove Team Member"
+        message={`Are you sure you want to remove "${confirmRemove.userCompany?.author?.name || "this member"}" from ${company.name}?`}
+        confirmLabel="Remove Member"
+        onConfirm={handleConfirmRemoveMember}
+        onCancel={() => setConfirmRemove({ open: false, userCompany: null })}
       />
 
       {confirmAction.open && confirmAction.type === "accept" && (
@@ -303,7 +416,7 @@ export default function CompanyUsersPage({
                     onChange={() => setSelectedRole(role)}
                     className="w-4 h-4 text-[#3182ce]"
                   />
-                  <span className="text-sm capitalize">{role.replace("_", " ")}</span>
+                  <span className="text-sm capitalize">{role.replace(/_/g, " ")}</span>
                 </label>
               ))}
             </div>

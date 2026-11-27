@@ -6,13 +6,17 @@ import {
   Calendar,
   Loader2,
   MapPin,
-  Globe,
   Ticket,
   CheckCircle,
   AlertCircle,
+  Mail,
+  CalendarPlus,
+  Download,
 } from "lucide-react";
-import { Event, EventTicket, EventMetaDetails, isEventFree } from "@/types/company";
+import { QRCodeSVG as QRCode } from "qrcode.react";
+import { Event, EventTicket, EventMetaDetails } from "@/types/company";
 import { getEventById, getEventTickets, getEventMetaDetails, workerFetch } from "@/lib/worker";
+import { buildGoogleCalendarUrl, buildIcsContent } from "@/lib/calendar";
 import Navbar from "@/components/parts/Navbar";
 import Breadcrumb from "@/components/parts/Breadcrumb";
 
@@ -38,37 +42,46 @@ export default function EventRegisterPage({ params }: Props) {
   });
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [registrationId, setRegistrationId] = useState<string | null>(null);
+  const [emailSent, setEmailSent] = useState(false);
 
   useEffect(() => {
-    checkAuth();
-  }, [slug, eventId]);
+    let cancelled = false;
 
-  const checkAuth = async () => {
-    const { checkAuthClient, getAuthRedirectUrl } = await import("@/lib/auth-client");
-    const authResult = await checkAuthClient();
-    if (!authResult.authenticated || !authResult.user) {
-      window.location.replace(getAuthRedirectUrl());
-      return;
-    }
-    setUserId(authResult.user.id);
-    fetchData();
-  };
+    async function load() {
+      const { checkAuthClient, getAuthRedirectUrl } = await import("@/lib/auth-client");
+      const authResult = await checkAuthClient();
+      if (cancelled) return;
+      if (!authResult.authenticated || !authResult.user) {
+        window.location.replace(getAuthRedirectUrl());
+        return;
+      }
+      setUserId(authResult.user.id);
 
-  const fetchData = async () => {
-    setIsLoading(true);
-    const { data: eventData } = await getEventById(eventId);
-    if (eventData) setEvent(eventData);
+      const { data: eventData, error: eventError } = await getEventById(eventId);
+      if (cancelled) return;
+      if (eventError || !eventData) {
+        setError("Event not found");
+        setIsLoading(false);
+        return;
+      }
+      setEvent(eventData);
 
-    if (eventData) {
       const { data: ticketsData } = await getEventTickets(eventId);
-      setTickets(ticketsData || []);
+      if (!cancelled) setTickets(ticketsData || []);
 
       const { data: metaData } = await getEventMetaDetails(eventId);
-      setMeta(metaData);
+      if (!cancelled) {
+        setMeta(metaData);
+        setIsLoading(false);
+      }
     }
 
-    setIsLoading(false);
-  };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, eventId]);
 
   const isFree = (): boolean => {
     if (tickets.length > 0) {
@@ -105,12 +118,76 @@ export default function EventRegisterPage({ params }: Props) {
       });
 
       if (!res.ok) throw new Error(await res.text());
+      const createdReg = await res.json().catch(() => null) as { id?: string } | null;
+      const newRegId = createdReg?.id || null;
+      setRegistrationId(newRegId);
+
+      if (event) {
+        const selectedTicket = tickets.find((t) => t.id === formData.ticket_id);
+        const calendarUrl = buildGoogleCalendarUrl(event, newRegId || undefined);
+        const statusText = meta?.requires_approval ? "Pending Approval" : "Confirmed";
+        const dateLine = event.start_date
+          ? `${new Date(event.start_date).toLocaleString()}${event.end_date ? ` - ${new Date(event.end_date).toLocaleString()}` : ""}`
+          : "TBA";
+
+        const emailLines = [
+          `Hi ${formData.name},`,
+          "",
+          `Thank you for registering for ${event.title}! Your registration status is: ${statusText}.`,
+          "",
+          "Event Details:",
+          `- Event: ${event.title}`,
+          `- Format: ${event.format}`,
+          `- Date & Time: ${dateLine}`,
+          `- Location: ${event.location || "TBA"}`,
+          ...(selectedTicket
+            ? [`- Ticket: ${selectedTicket.name} (${selectedTicket.price === 0 ? "Free" : `${selectedTicket.currency} ${selectedTicket.price}`})`]
+            : []),
+          ...(newRegId ? [`- Check-in Code: reg-${newRegId}`] : []),
+          ...(calendarUrl ? ["", `Add to Calendar: ${calendarUrl}`] : []),
+          "",
+          "We look forward to seeing you there!",
+        ];
+
+        try {
+          const emailRes = await fetch("/api/send-email", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              toEmail: formData.email,
+              subject: `${meta?.requires_approval ? "Registration Received" : "Registration Confirmed"}: ${event.title}`,
+              message: emailLines.join("\n"),
+              attendeeName: formData.name,
+              eventTitle: event.title,
+              calendarUrl,
+              registrationId: newRegId,
+            }),
+          });
+          setEmailSent(emailRes.ok);
+        } catch {
+          setEmailSent(false);
+        }
+      }
+
       setSubmitted(true);
     } catch (err: unknown) {
       setSubmitError(err instanceof Error ? err.message : "Registration failed");
     } finally {
       setRegistering(false);
     }
+  };
+
+  const handleDownloadIcs = () => {
+    if (!event) return;
+    const ics = buildIcsContent(event, registrationId || undefined);
+    if (!ics) return;
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${event.slug || "event"}-invite.ics`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   if (isLoading) {
@@ -131,22 +208,82 @@ export default function EventRegisterPage({ params }: Props) {
   }
 
   if (submitted) {
+    const googleCalendarUrl = buildGoogleCalendarUrl(event, registrationId || undefined);
+    const hasIcs = Boolean(buildIcsContent(event, registrationId || undefined));
+
     return (
       <div className="min-h-screen bg-gray-50">
         <Navbar />
         <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <div className="bg-white rounded-2xl border border-gray-200 p-12 text-center">
+          <div className="bg-white rounded-2xl border border-gray-200 p-8 sm:p-10 text-center">
             <div className="w-16 h-16 bg-green-100 rounded-2xl flex items-center justify-center mx-auto mb-4">
               <CheckCircle className="w-8 h-8 text-green-600" />
             </div>
             <h1 className="text-2xl font-bold text-gray-900 mb-2">Registration Successful!</h1>
-            <p className="text-gray-600 mb-6">You have successfully registered for {event.title}.</p>
-            <Link
-              href={`/${slug}/events/${eventId}`}
-              className="inline-flex items-center gap-2 px-6 py-3 bg-[#3182ce] text-white rounded-xl font-medium hover:bg-[#2c5cb8]"
-            >
-              Back to Event
-            </Link>
+            <p className="text-gray-600 mb-4">You have successfully registered for {event.title}.</p>
+
+            {emailSent && (
+              <div className="inline-flex items-center gap-2 px-4 py-2 bg-blue-50 text-[#3182ce] rounded-xl text-sm font-medium mb-6">
+                <Mail className="w-4 h-4" />
+                Confirmation email &amp; calendar invite sent to {formData.email}
+              </div>
+            )}
+
+            <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 text-left mb-6 space-y-2">
+              <p className="text-sm font-semibold text-gray-900">{event.title}</p>
+              {event.start_date && (
+                <p className="text-xs text-gray-600 flex items-center gap-2">
+                  <Calendar className="w-3.5 h-3.5 text-gray-400" />
+                  {new Date(event.start_date).toLocaleString()}
+                  {event.end_date && ` - ${new Date(event.end_date).toLocaleString()}`}
+                </p>
+              )}
+              {event.location && (
+                <p className="text-xs text-gray-600 flex items-center gap-2">
+                  <MapPin className="w-3.5 h-3.5 text-gray-400" />
+                  {event.location} • {event.format}
+                </p>
+              )}
+            </div>
+
+            {registrationId && (
+              <div className="mb-6">
+                <div className="bg-white border border-gray-200 p-4 rounded-xl inline-block mb-2">
+                  <QRCode value={`reg-${registrationId}`} size={160} level="H" />
+                </div>
+                <p className="text-xs text-gray-500">Show this QR code at event check-in (reg-{registrationId})</p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              {googleCalendarUrl && (
+                <a
+                  href={googleCalendarUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-green-600 text-white rounded-xl text-sm font-medium hover:bg-green-700 transition-colors"
+                >
+                  <CalendarPlus className="w-4 h-4" />
+                  Add to Google Calendar
+                </a>
+              )}
+              {hasIcs && (
+                <button
+                  type="button"
+                  onClick={handleDownloadIcs}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-gray-100 text-gray-700 rounded-xl text-sm font-medium hover:bg-gray-200 transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  Download .ics Invite
+                </button>
+              )}
+              <Link
+                href={`/${slug}/events/${eventId}`}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#3182ce] text-white rounded-xl text-sm font-medium hover:bg-[#2c5cb8] transition-colors"
+              >
+                Back to Event
+              </Link>
+            </div>
           </div>
         </div>
       </div>
@@ -154,13 +291,49 @@ export default function EventRegisterPage({ params }: Props) {
   }
 
   const isExternal = event.external_link && event.external_link !== "register";
-  const isPlatform = event.external_link === "register";
 
   if (isExternal && event.external_link) {
-    if (typeof window !== "undefined") {
-      window.open(event.external_link, "_blank");
-    }
-    return null;
+    return (
+      <div className="min-h-screen bg-gray-50">
+        <Navbar />
+        <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <Breadcrumb
+            items={[
+              { label: "Events", href: `/${slug}/events` },
+              { label: event.title, href: `/${slug}/events/${eventId}` },
+              { label: "Register", href: `/${slug}/events/${eventId}/register` },
+            ]}
+          />
+          <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center">
+            <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <Calendar className="w-8 h-8 text-[#3182ce]" />
+            </div>
+            <h1 className="text-xl font-bold text-gray-900 mb-2">
+              Register for {event.title}
+            </h1>
+            <p className="text-sm text-gray-600 mb-6">
+              Registration for this event is hosted externally.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <a
+                href={event.external_link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#3182ce] text-white rounded-xl text-sm font-medium hover:bg-[#2c5cb8] transition-colors"
+              >
+                Continue to External Registration
+              </a>
+              <Link
+                href={`/${slug}/events/${eventId}`}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-gray-100 text-gray-700 rounded-xl text-sm font-medium hover:bg-gray-200 transition-colors"
+              >
+                Back to Event
+              </Link>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (

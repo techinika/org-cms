@@ -2,27 +2,39 @@
 
 import { useState, useEffect, use } from "react";
 import Link from "next/link";
-import {
-  Calendar,
-  Loader2,
-  ArrowLeft,
-  MapPin,
-  Globe,
-  Save,
-} from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Calendar, Loader2, MapPin, Globe, Save } from "lucide-react";
 import { EVENT_FORMATS } from "@/types/company";
 import { getCompanyBySlug, workerFetch } from "@/lib/worker";
 import { checkAuthClient, getAuthRedirectUrl } from "@/lib/auth-client";
 import Navbar from "@/components/parts/Navbar";
 import Breadcrumb from "@/components/parts/Breadcrumb";
 import RichTextEditor from "@/components/parts/RichTextEditor";
+import { useToast } from "@/components/ui/Toast";
 
 interface Props {
   params: Promise<{ slug: string }>;
 }
 
+function validateEventDates(
+  startDate: string,
+  startTime: string,
+  endDate: string,
+  endTime: string
+): string | null {
+  if (!startDate || !endDate) return null;
+  const start = new Date(startDate + (startTime ? `T${startTime}` : "T00:00"));
+  const end = new Date(endDate + (endTime ? `T${endTime}` : "T00:00"));
+  if (end < start) {
+    return "End date/time cannot be before start date/time";
+  }
+  return null;
+}
+
 export default function NewEventPage({ params }: Props) {
   const { slug } = use(params);
+  const router = useRouter();
+  const { showToast } = useToast();
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,48 +52,56 @@ export default function NewEventPage({ params }: Props) {
     full_description: "",
     tags: "",
     external_link: "",
-    registration_type: "platform", // "platform" or "external"
+    registration_type: "platform" as "platform" | "external",
   });
-
   const [dateError, setDateError] = useState<string | null>(null);
 
-  const fetchCompany = async () => {
-    const { data } = await getCompanyBySlug(slug);
-    if (data) {
-      setCompanyId(data.id);
-    }
-    setIsLoading(false);
-  };
-
-  const checkAuth = async () => {
-    const authResult = await checkAuthClient();
-    if (!authResult.authenticated || !authResult.user) {
-      window.location.replace(getAuthRedirectUrl());
-      return;
-    }
-    await fetchCompany();
-  };
-
   useEffect(() => {
-    (async () => {
-      await checkAuth();
-    })();
+    let cancelled = false;
+    async function load() {
+      const authResult = await checkAuthClient();
+      if (cancelled) return;
+      if (!authResult.authenticated || !authResult.user) {
+        window.location.replace(getAuthRedirectUrl());
+        return;
+      }
+      const { data } = await getCompanyBySlug(slug);
+      if (cancelled) return;
+      if (data) {
+        setCompanyId(data.id);
+      } else {
+        setError("Company not found");
+      }
+      setIsLoading(false);
+    }
+    load();
+    return () => {
+      cancelled = true;
+    };
   }, [slug]);
 
-  const handleSubmit = async () => {
-    setDateError(null);
-    if (!companyId || !formData.title) {
-      setError("Please fill in required fields");
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setError(null);
+    const dErr = validateEventDates(
+      formData.start_date,
+      formData.start_time,
+      formData.end_date,
+      formData.end_time
+    );
+    setDateError(dErr);
+    if (dErr) return;
+
+    if (!companyId || !formData.title.trim()) {
+      setError("Please enter an event title.");
       return;
     }
 
-    if (formData.start_date && formData.end_date) {
-      const start = new Date(
-        formData.start_date + (formData.start_time || "T00:00"),
-      );
-      const end = new Date(formData.end_date + (formData.end_time || "T00:00"));
-      if (end < start) {
-        setDateError("End date/time cannot be before start date/time");
+    if (formData.registration_type === "external") {
+      try {
+        new URL(formData.external_link.trim());
+      } catch {
+        setError("Please enter a valid external registration URL (including https://).");
         return;
       }
     }
@@ -97,50 +117,51 @@ export default function NewEventPage({ params }: Props) {
 
     const startDateTime = formData.start_date
       ? new Date(
-          formData.start_date +
-            (formData.start_time ? "T" + formData.start_time : "T00:00"),
+          formData.start_date + (formData.start_time ? `T${formData.start_time}` : "T00:00")
         ).toISOString()
       : null;
     const endDateTime = formData.end_date
       ? new Date(
-          formData.end_date +
-            (formData.end_time ? "T" + formData.end_time : "T00:00"),
+          formData.end_date + (formData.end_time ? `T${formData.end_time}` : "T00:00")
         ).toISOString()
       : null;
 
     const res = await workerFetch("/api/events", {
       method: "POST",
       body: JSON.stringify({
-        title: formData.title,
+        title: formData.title.trim(),
         slug: eventSlug,
-        location: formData.location || null,
+        location: formData.location.trim() || null,
         format: formData.format,
         status: formData.status,
         publish_status: "draft",
         start_date: startDateTime,
         end_date: endDateTime,
-        seo_description: formData.seo_description || null,
+        seo_description: formData.seo_description.trim() || null,
         full_description: formData.full_description || null,
-        tags: formData.tags || null,
+        tags: formData.tags.trim() || null,
         external_link:
           formData.registration_type === "external"
-            ? formData.external_link || null
+            ? formData.external_link.trim() || null
             : "register",
+        registration_type: formData.registration_type,
         organizer_id: companyId,
         is_featured: false,
         views: 0,
         lang: "english",
       }),
     });
-    const data = await res.json();
 
     if (!res.ok) {
       setError("Failed to create event");
+      showToast("Failed to create event", "error");
       setIsSaving(false);
       return;
     }
 
-    window.location.href = `/${slug}/events/${data.id}/review`;
+    const data = await res.json();
+    showToast("Event draft created", "success");
+    router.push(`/${slug}/events/${data.id}/review`);
   };
 
   if (isLoading) {
@@ -163,18 +184,14 @@ export default function NewEventPage({ params }: Props) {
           ]}
         />
 
-        <div className="bg-white rounded-2xl border border-gray-200 p-6">
-          <div className="flex items-center gap-4 mb-8">
-            <div className="w-12 h-12 bg-[#3182ce]/10 rounded-xl flex items-center justify-center">
+        <div className="bg-white rounded-2xl border border-gray-200 p-5 sm:p-6">
+          <div className="flex items-center gap-4 mb-6 sm:mb-8">
+            <div className="w-12 h-12 bg-[#3182ce]/10 rounded-xl flex items-center justify-center flex-shrink-0">
               <Calendar className="w-6 h-6 text-[#3182ce]" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-gray-900">
-                Create New Event
-              </h1>
-              <p className="text-sm text-gray-500">
-                Add a new event to your company
-              </p>
+              <h1 className="text-xl font-bold text-gray-900">Create New Event</h1>
+              <p className="text-sm text-gray-500">Add a new event to your company</p>
             </div>
           </div>
 
@@ -184,17 +201,16 @@ export default function NewEventPage({ params }: Props) {
             </div>
           )}
 
-          <div className="grid gap-6">
+          <form onSubmit={handleSubmit} className="grid gap-6">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1.5">
                 Event Title <span className="text-red-500">*</span>
               </label>
               <input
                 type="text"
+                required
                 value={formData.title}
-                onChange={(e) =>
-                  setFormData({ ...formData, title: e.target.value })
-                }
+                onChange={(e) => setFormData({ ...formData, title: e.target.value })}
                 placeholder="e.g. Tech Conference 2026"
                 className="input-base"
               />
@@ -202,15 +218,11 @@ export default function NewEventPage({ params }: Props) {
 
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Format
-                </label>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">Format</label>
                 <select
                   value={formData.format}
-                  onChange={(e) =>
-                    setFormData({ ...formData, format: e.target.value })
-                  }
-                  className="input-base"
+                  onChange={(e) => setFormData({ ...formData, format: e.target.value })}
+                  className="input-base bg-white"
                 >
                   {EVENT_FORMATS.map((f) => (
                     <option key={f} value={f}>
@@ -220,15 +232,11 @@ export default function NewEventPage({ params }: Props) {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Status
-                </label>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">Status</label>
                 <select
                   value={formData.status}
-                  onChange={(e) =>
-                    setFormData({ ...formData, status: e.target.value })
-                  }
-                  className="input-base"
+                  onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+                  className="input-base bg-white"
                 >
                   <option value="Upcoming">Upcoming</option>
                   <option value="Featured">Featured</option>
@@ -245,9 +253,7 @@ export default function NewEventPage({ params }: Props) {
               <input
                 type="text"
                 value={formData.location}
-                onChange={(e) =>
-                  setFormData({ ...formData, location: e.target.value })
-                }
+                onChange={(e) => setFormData({ ...formData, location: e.target.value })}
                 placeholder="e.g. Kigali Convention Center"
                 className="input-base"
               />
@@ -256,62 +262,66 @@ export default function NewEventPage({ params }: Props) {
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Start Date & Time
+                  Start Date &amp; Time
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="date"
                     value={formData.start_date}
-                    onChange={(e) =>
-                      setFormData({ ...formData, start_date: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDateError(
+                        validateEventDates(next, formData.start_time, formData.end_date, formData.end_time)
+                      );
+                      setFormData({ ...formData, start_date: next });
+                    }}
                     className="input-base"
                   />
                   <input
                     type="time"
                     value={formData.start_time}
-                    onChange={(e) =>
-                      setFormData({ ...formData, start_time: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDateError(
+                        validateEventDates(formData.start_date, next, formData.end_date, formData.end_time)
+                      );
+                      setFormData({ ...formData, start_time: next });
+                    }}
                     className="input-base"
                   />
                 </div>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  End Date & Time
+                  End Date &amp; Time
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="date"
                     value={formData.end_date}
                     onChange={(e) => {
-                      const newEndDate = e.target.value;
-                      if (
-                        formData.start_date &&
-                        newEndDate &&
-                        newEndDate < formData.start_date
-                      ) {
-                        setDateError("End date cannot be before start date");
-                      } else {
-                        setDateError(null);
-                      }
-                      setFormData({ ...formData, end_date: newEndDate });
+                      const next = e.target.value;
+                      setDateError(
+                        validateEventDates(formData.start_date, formData.start_time, next, formData.end_time)
+                      );
+                      setFormData({ ...formData, end_date: next });
                     }}
                     className="input-base"
                   />
                   <input
                     type="time"
                     value={formData.end_time}
-                    onChange={(e) =>
-                      setFormData({ ...formData, end_time: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDateError(
+                        validateEventDates(formData.start_date, formData.start_time, formData.end_date, next)
+                      );
+                      setFormData({ ...formData, end_time: next });
+                    }}
                     className="input-base"
                   />
                 </div>
-                {dateError && (
-                  <p className="text-sm text-red-600 mt-1">{dateError}</p>
-                )}
+                {dateError && <p className="text-sm text-red-600 mt-1">{dateError}</p>}
               </div>
             </div>
 
@@ -324,12 +334,10 @@ export default function NewEventPage({ params }: Props) {
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    registration_type: e.target.value as
-                      | "platform"
-                      | "external",
+                    registration_type: e.target.value as "platform" | "external",
                   })
                 }
-                className="input-base"
+                className="input-base bg-white"
               >
                 <option value="platform">Platform Registration</option>
                 <option value="external">External Link</option>
@@ -339,14 +347,13 @@ export default function NewEventPage({ params }: Props) {
             {formData.registration_type === "external" && (
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  <Globe className="w-4 h-4 inline mr-1" /> External Link
+                  <Globe className="w-4 h-4 inline mr-1" /> External Link <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="url"
+                  required
                   value={formData.external_link}
-                  onChange={(e) =>
-                    setFormData({ ...formData, external_link: e.target.value })
-                  }
+                  onChange={(e) => setFormData({ ...formData, external_link: e.target.value })}
                   placeholder="https://..."
                   className="input-base"
                 />
@@ -354,15 +361,11 @@ export default function NewEventPage({ params }: Props) {
             )}
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                Tags
-              </label>
+              <label className="block text-sm font-medium text-gray-700 mb-1.5">Tags</label>
               <input
                 type="text"
                 value={formData.tags}
-                onChange={(e) =>
-                  setFormData({ ...formData, tags: e.target.value })
-                }
+                onChange={(e) => setFormData({ ...formData, tags: e.target.value })}
                 placeholder="Comma-separated tags"
                 className="input-base"
               />
@@ -389,16 +392,20 @@ export default function NewEventPage({ params }: Props) {
               </label>
               <RichTextEditor
                 content={formData.full_description}
-                onChange={(html) =>
-                  setFormData({ ...formData, full_description: html })
-                }
+                onChange={(html) => setFormData({ ...formData, full_description: html })}
                 placeholder="Detailed event description..."
               />
             </div>
 
-            <div className="pt-4">
+            <div className="pt-4 flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
+              <Link
+                href={`/${slug}/events`}
+                className="w-full sm:w-auto inline-flex items-center justify-center px-5 py-3 bg-gray-100 text-gray-700 rounded-xl font-medium hover:bg-gray-200 transition-colors"
+              >
+                Cancel
+              </Link>
               <button
-                onClick={handleSubmit}
+                type="submit"
                 disabled={isSaving}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#3182ce] text-white rounded-xl font-medium hover:bg-[#2c5cb8] transition-colors disabled:opacity-50"
               >
@@ -410,7 +417,7 @@ export default function NewEventPage({ params }: Props) {
                 Create Event
               </button>
             </div>
-          </div>
+          </form>
         </div>
       </div>
     </div>

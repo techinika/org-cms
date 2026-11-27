@@ -23,7 +23,7 @@ import ConfirmationModal from "../ui/ConfirmationModal";
 import CompanyLogo from "../ui/CompanyLogo";
 
 function UserBadge({ status }: { status: string | null | undefined }) {
-  if (status === "accepted") {
+  if (status === "accepted" || status === "active") {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-green-100 text-green-700 text-xs font-medium rounded-full">
         <CheckCircle className="w-3 h-3" />
@@ -100,10 +100,49 @@ function CompanyDashboardContent() {
   }, []);
 
   useEffect(() => {
-    if (!authLoading && user) {
-      fetchCompanies(user.id, isAdmin);
+    if (authLoading || !user) return;
+    let cancelled = false;
+    const currentUser = user;
+
+    async function loadInitialCompanies() {
+      try {
+        const [{ data: companiesData, error: companiesError }, { data: pendingData, error: pendingError }] = await Promise.all([
+          getUserCompanies(currentUser.id),
+          getUserPendingRequests(currentUser.id),
+        ]);
+
+        if (cancelled) return;
+        if (companiesError) throw companiesError;
+        setUserCompanies(companiesData || []);
+
+        if (pendingError) {
+          console.error("Failed to fetch pending requests:", pendingError);
+        }
+        setUserPendingRequests(pendingData || []);
+
+        if (isAdmin) {
+          const { data: allData, error: allError } = await getAllCompanies();
+          if (cancelled) return;
+          if (allError) throw allError;
+          setAllCompanies(allData || []);
+        }
+        setError(null);
+      } catch (err) {
+        if (cancelled) return;
+        console.error("Failed to fetch companies:", err);
+        setError("Failed to load companies");
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
     }
-  }, [authLoading, user, isAdmin, fetchCompanies]);
+
+    loadInitialCompanies();
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, user, isAdmin]);
 
   const handleClaimCompany = async (companyId: string) => {
     if (!user) return;
@@ -111,10 +150,13 @@ function CompanyDashboardContent() {
     try {
       const { error } = await claimCompany(user.id, companyId, user.id);
       if (error) throw error;
+      showToast("Claim request submitted — awaiting approval", "success");
       await fetchCompanies(user.id, isAdmin);
     } catch (err) {
       console.error("Failed to claim company:", err);
-      setError("Failed to claim company");
+      const message = err instanceof Error ? err.message : "Failed to claim company";
+      setError(message);
+      showToast(message, "error");
     } finally {
       setClaimingCompanyId(null);
     }
@@ -137,6 +179,7 @@ function CompanyDashboardContent() {
     } catch (err) {
       console.error("Failed to cancel request:", err);
       setError("Failed to cancel request");
+      showToast("Failed to cancel request", "error");
     } finally {
       setClaimingCompanyId(null);
     }
@@ -268,8 +311,22 @@ function CompanyDashboardContent() {
         onClose={() => setIsModalOpen(false)}
         onCreated={async () => { if (user) await fetchCompanies(user.id, isAdmin); }}
         userId={user?.id}
-        userCompanyIds={userCompanies.map(uc => uc.company_id).filter(Boolean) as string[]}
-        userPendingCompanyIds={userPendingRequests.map(ur => ur.company_id).filter(Boolean) as string[]}
+        userCompanyIds={userCompanies
+          .filter(uc => uc.status === "accepted" || uc.status === "active")
+          .map(uc => uc.company_id)
+          .filter(Boolean) as string[]}
+        userPendingCompanyIds={Array.from(
+          new Set([
+            ...userPendingRequests.map(ur => ur.company_id),
+            ...userCompanies
+              .filter(uc => uc.status === "confirmation_pending")
+              .map(uc => uc.company_id),
+          ].filter(Boolean))
+        ) as string[]}
+        userRejectedCompanyIds={userCompanies
+          .filter(uc => uc.status === "rejected")
+          .map(uc => uc.company_id)
+          .filter(Boolean) as string[]}
       />
 
       <ConfirmationModal
@@ -299,7 +356,7 @@ function CompanyCard({
   claiming: boolean;
   onCancelClick?: () => void;
 }) {
-  const canAccess = status === "accepted" || status === "active";
+  const canAccess = Boolean(isAdmin) || status === "accepted" || status === "active";
   const isPendingConfirmation = status === "confirmation_pending";
   const isRejected = status === "rejected";
   const isClaimed = company.claimed === true;
@@ -312,7 +369,13 @@ function CompanyCard({
             <CompanyLogo company={company} size="md" />
           </div>
           <div className="flex items-center gap-2">
-            {status && <UserBadge status={status} />}
+            {status ? (
+              <UserBadge status={status} />
+            ) : isAdmin ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-purple-100 text-purple-700 text-xs font-medium rounded-full">
+                Admin Access
+              </span>
+            ) : null}
           </div>
         </div>
 

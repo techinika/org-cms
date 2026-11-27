@@ -1,8 +1,9 @@
 "use client";
 
 import { AuthUser } from "@/types/company";
+import { DEMO_USER } from "@/lib/mock-worker";
 
-const AUTH_URL = process.env.NEXT_PUBLIC_AUTH_URL;
+const AUTH_URL = (process.env.NEXT_PUBLIC_AUTH_URL || "").replace(/\/+$/, "");
 
 export async function checkAuthClient(): Promise<{
   authenticated: boolean;
@@ -11,6 +12,21 @@ export async function checkAuthClient(): Promise<{
   profilePicture: string | null;
   name: string | null;
 }> {
+  if (!AUTH_URL) {
+    return {
+      authenticated: true,
+      user: {
+        id: DEMO_USER.id,
+        email: DEMO_USER.email,
+        name: DEMO_USER.name,
+        isAdmin: DEMO_USER.isAdmin,
+      },
+      isAdmin: DEMO_USER.isAdmin,
+      profilePicture: DEMO_USER.profilePicture,
+      name: DEMO_USER.name,
+    };
+  }
+
   try {
     const response = await fetch(`${AUTH_URL}/api/auth/status`, {
       method: "GET",
@@ -35,6 +51,9 @@ export async function checkAuthClient(): Promise<{
 }
 
 export function getAuthRedirectUrl(path: string = "/"): string {
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3001";
+  if (!AUTH_URL) {
+    return path;
+  }
+  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
   return `${AUTH_URL}/status?redirect=${encodeURIComponent(baseUrl)}${path}`;
 }

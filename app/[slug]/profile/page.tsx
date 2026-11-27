@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { use } from "react";
 import Link from "next/link";
 import {
@@ -50,54 +50,64 @@ export default function CompanyProfilePage({
   const [industries, setIndustries] = useState<Industry[]>([]);
   const [selectedIndustryIds, setSelectedIndustryIds] = useState<string[]>([]);
   const [isMember, setIsMember] = useState<boolean | null>(null);
+  const [isDirectMember, setIsDirectMember] = useState(false);
 
-  const fetchCompany = useCallback(async () => {
-    setIsLoading(true);
-    const [{ data, error }, { data: industriesData }] = await Promise.all([
-      getCompanyBySlug(slug),
-      getAllIndustries(),
-    ]);
+  useEffect(() => {
+    if (authLoading || !user) return;
+    let cancelled = false;
+    const currentUser = user;
 
-    if (error || !data) {
-      setError("Company not found");
-      setIsLoading(false);
-      return;
-    }
-    setCompany(data);
+    async function loadProfile() {
+      const [{ data, error: compErr }, { data: industriesData }] = await Promise.all([
+        getCompanyBySlug(slug),
+        getAllIndustries(),
+      ]);
 
-    if (user) {
-      const { isMember: member } = await isUserCompanyMember(user.id, data.id);
+      if (cancelled) return;
+      if (compErr || !data) {
+        setError("Company not found");
+        setIsLoading(false);
+        return;
+      }
+      setCompany(data);
+
+      const { isMember: member, isDirectMember: direct } = await isUserCompanyMember(
+        currentUser.id,
+        data.id,
+        Boolean(currentUser.isAdmin)
+      );
+      if (cancelled) return;
       setIsMember(member);
+      setIsDirectMember(direct);
       if (!member) {
         setError("You are not a member of this company");
         setIsLoading(false);
         return;
       }
+
+      setFormData({
+        name: data.name || "",
+        description: data.description || "",
+        website: data.website || "",
+        email: data.email || "",
+        country: data.country || "",
+        location: data.location || "",
+        tags: data.tags || "",
+      });
+      setIndustries(industriesData || []);
+
+      if (data.id) {
+        const { data: ids } = await getCompanyIndustries(data.id);
+        if (!cancelled) setSelectedIndustryIds(ids || []);
+      }
+      if (!cancelled) setIsLoading(false);
     }
 
-    setFormData({
-      name: data.name || "",
-      description: data.description || "",
-      website: data.website || "",
-      email: data.email || "",
-      country: data.country || "",
-      location: data.location || "",
-      tags: data.tags || "",
-    });
-    setIndustries(industriesData || []);
-
-    if (data.id) {
-      const { data: ids } = await getCompanyIndustries(data.id);
-      setSelectedIndustryIds(ids || []);
-    }
-    setIsLoading(false);
-  }, [slug]);
-
-  useEffect(() => {
-    if (!authLoading && user) {
-      fetchCompany();
-    }
-  }, [authLoading, user, fetchCompany]);
+    loadProfile();
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, user, slug]);
 
   const handleLogoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -109,23 +119,27 @@ export default function CompanyProfilePage({
       fd.append("folder", "companies");
       if (user?.id) fd.append("authorId", user.id);
 
-      const result = await fetch("/api/upload-image", {
+      const res = await fetch("/api/upload-image", {
         method: "POST",
         body: fd,
-      }).then(r => r.json());
-
-      if (result.asset_id) {
-        const { data: updated } = await updateCompany(company.id, { logo_url: result.url, image_ref: result.asset_id });
-        if (updated) {
-          setCompany(updated);
-          showToast("Logo updated successfully", "success");
-        }
-      } else {
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || !result.asset_id) {
         throw new Error(result.error || "Upload failed");
       }
+
+      const { data: updated, error: updateErr } = await updateCompany(company.id, {
+        logo_url: result.url,
+        image_ref: result.asset_id,
+      });
+      if (updateErr || !updated) {
+        throw new Error(updateErr?.message || "Failed to save uploaded logo");
+      }
+      setCompany(updated);
+      showToast("Logo updated successfully", "success");
     } catch (err) {
       console.error("Failed to upload logo:", err);
-      showToast("Failed to upload logo", "error");
+      showToast(err instanceof Error ? err.message : "Failed to upload logo", "error");
     } finally {
       setIsUploading(false);
     }
@@ -133,9 +147,14 @@ export default function CompanyProfilePage({
 
   const saveCompany = async (updates: Partial<FeaturedStartup>) => {
     if (!company) return;
+    if (!formData.name.trim()) {
+      showToast("Company name is required", "error");
+      return;
+    }
     setIsSaving(true);
     const { data, error } = await updateCompany(company.id, {
       ...formData,
+      name: formData.name.trim(),
       ...updates,
     });
 
@@ -251,14 +270,16 @@ export default function CompanyProfilePage({
                   )}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setShowDeleteModal(true)}
-                  className="px-4 py-2 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 rounded-xl transition-colors border border-red-200"
-                >
-                  Leave Company
-                </button>
-              </div>
+              {isDirectMember && (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setShowDeleteModal(true)}
+                    className="px-4 py-2 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 rounded-xl transition-colors border border-red-200"
+                  >
+                    Leave Company
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid gap-6">

@@ -1,3 +1,5 @@
+import { ApplicationFeedback } from "@/types/company";
+
 export const APPLICATION_PROGRESS_STAGES = [
   { key: "pending", label: "Pending", color: "bg-yellow-100 text-yellow-700" },
   { key: "in_review", label: "In Review", color: "bg-blue-100 text-blue-700" },
@@ -20,6 +22,17 @@ export function getProgressLabel(status: string | null | undefined): string {
 export function getProgressColor(status: string | null | undefined): string {
   const stage = APPLICATION_PROGRESS_STAGES.find((s) => s.key === status);
   return stage?.color || "bg-yellow-100 text-yellow-700";
+}
+
+export function getLatestApplicationFeedback(
+  feedback?: ApplicationFeedback[] | null,
+): ApplicationFeedback | null {
+  if (!feedback || feedback.length === 0) return null;
+  return [...feedback].sort((a, b) => {
+    const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
+    const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+    return tB - tA;
+  })[0];
 }
 
 export function getDefaultEmailMessage(status: string, name: string): string {

@@ -14,9 +14,57 @@ import {
   Speaker,
 } from "@/types/company";
 
-const WORKER_API_URL = (process.env.NEXT_PUBLIC_WORKER_API_URL || "http://localhost:8787").replace(/\/+$/, "");
+const WORKER_API_URL = (
+  process.env.WORKER_API_URL ||
+  process.env.NEXT_PUBLIC_WORKER_API_URL ||
+  ""
+).replace(/\/+$/, "");
 
 export async function workerFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  if (!WORKER_API_URL) {
+    if (typeof window === "undefined") {
+      const { handleMockWorkerRequest } = await import("@/lib/mock-worker");
+      return handleMockWorkerRequest(path, options);
+    }
+    return fetch(`/api/worker${path}`, {
+      ...options,
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    });
+  }
+
+  if (typeof window === "undefined") {
+    const serverHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    };
+    if (process.env.WORKER_API_KEY) {
+      serverHeaders["X-API-Key"] = process.env.WORKER_API_KEY;
+    }
+    try {
+      const { cookies } = await import("next/headers");
+      const cookieStore = await cookies();
+      const cookieStr = cookieStore.toString();
+      if (cookieStr) serverHeaders.cookie = cookieStr;
+      const token = cookieStore.get("sb-access-token")?.value;
+      if (token) serverHeaders.Authorization = `Bearer ${token}`;
+    } catch {
+      // Outside request context (e.g. build time)
+    }
+
+    return fetch(`${WORKER_API_URL}${path}`, {
+      ...options,
+      headers: {
+        ...serverHeaders,
+        ...options.headers,
+      },
+      cache: options.cache ?? "no-store",
+    });
+  }
+
   return fetch(`${WORKER_API_URL}${path}`, {
     ...options,
     credentials: "include",
@@ -84,20 +132,40 @@ export async function getOpportunityById(id: string): Promise<{ data: Opportunit
   return workerGet<Opportunity>(`/api/opportunities/${id}`);
 }
 
+export interface ApplicationStatusCounts {
+  total: number;
+  pending: number;
+  in_review: number;
+  interview_pending: number;
+  technical_exam_pending?: number;
+  contract_signing_pending?: number;
+  hired: number;
+  rejected: number;
+}
+
 export async function getOpportunityApplications(
   oppId: string,
   page = 1,
   limit = 50,
   options?: { status?: string; search?: string }
-): Promise<{ data: Application[]; total: number; error: Error | null }> {
+): Promise<{ data: Application[]; total: number; statusCounts?: ApplicationStatusCounts; error: Error | null }> {
   const params = new URLSearchParams({ page: String(page), limit: String(limit) });
   if (options?.status) params.set("status", options.status);
   if (options?.search) params.set("search", options.search);
   try {
     const res = await workerFetch(`/api/opportunities/${oppId}/applications?${params}`);
     if (!res.ok) return { data: [], total: 0, error: new Error(await res.text()) };
-    const json = await res.json() as { data: Application[]; total: number };
-    return { data: json.data || [], total: json.total || 0, error: null };
+    const json = await res.json() as {
+      data: Application[];
+      total: number;
+      status_counts?: ApplicationStatusCounts;
+    };
+    return {
+      data: json.data || [],
+      total: json.total || 0,
+      statusCounts: json.status_counts,
+      error: null,
+    };
   } catch (e) {
     return { data: [], total: 0, error: e instanceof Error ? e : new Error(String(e)) };
   }
@@ -125,6 +193,10 @@ export async function updateCompany(id: string, updates: Partial<FeaturedStartup
 
 export async function createCompany(data: Partial<FeaturedStartup>): Promise<{ data: FeaturedStartup | null; error: Error | null }> {
   return workerMutate<FeaturedStartup>(`/api/companies`, "POST", data);
+}
+
+export async function deleteCompany(id: string): Promise<{ error: Error | null }> {
+  return workerDelete(`/api/companies/${id}`);
 }
 
 export async function claimCompany(userId: string, companyId: string, addedBy: string): Promise<{ data: UserCompany | null; error: Error | null }> {
@@ -158,15 +230,49 @@ export async function getCompanyUsers(companyId: string): Promise<{ data: UserCo
   return { data: res.data || [], error: res.error };
 }
 
-export async function isUserCompanyMember(userId: string, companyId: string): Promise<{ isMember: boolean; role: string | null; error: Error | null }> {
+export async function isUserCompanyMember(
+  userId: string,
+  companyId: string,
+  isAdmin = false
+): Promise<{ isMember: boolean; isDirectMember: boolean; role: string | null; error: Error | null }> {
   try {
     const res = await workerFetch(`/api/users/${userId}/companies`);
-    if (!res.ok) return { isMember: false, role: null, error: new Error(await res.text()) };
-    const data = await res.json() as UserCompany[];
-    const match = data.find(uc => uc.company_id === companyId && (uc.status === "accepted" || uc.status === "active"));
-    return { isMember: !!match, role: match?.role || null, error: null };
+    if (!res.ok) {
+      if (isAdmin) {
+        return { isMember: true, isDirectMember: false, role: "admin", error: null };
+      }
+      return { isMember: false, isDirectMember: false, role: null, error: new Error(await res.text()) };
+    }
+    const data = (await res.json()) as UserCompany[];
+    const match = Array.isArray(data)
+      ? data.find(
+          (uc) =>
+            uc.company_id === companyId &&
+            (uc.status === "accepted" || uc.status === "active")
+        )
+      : undefined;
+    if (match) {
+      return {
+        isMember: true,
+        isDirectMember: true,
+        role: match.role || (isAdmin ? "admin" : null),
+        error: null,
+      };
+    }
+    if (isAdmin) {
+      return { isMember: true, isDirectMember: false, role: "admin", error: null };
+    }
+    return { isMember: false, isDirectMember: false, role: null, error: null };
   } catch (e) {
-    return { isMember: false, role: null, error: e instanceof Error ? e : new Error(String(e)) };
+    if (isAdmin) {
+      return { isMember: true, isDirectMember: false, role: "admin", error: null };
+    }
+    return {
+      isMember: false,
+      isDirectMember: false,
+      role: null,
+      error: e instanceof Error ? e : new Error(String(e)),
+    };
   }
 }
 

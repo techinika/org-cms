@@ -1,7 +1,8 @@
 import { cookies } from "next/headers";
 import { AuthUser } from "@/types/company";
+import { DEMO_USER } from "@/lib/mock-worker";
 
-const AUTH_URL = process.env.NEXT_PUBLIC_AUTH_URL || "";
+const AUTH_URL = (process.env.NEXT_PUBLIC_AUTH_URL || "").replace(/\/+$/, "");
 
 export type ServerAuthResult = {
   authenticated: boolean;
@@ -13,8 +14,17 @@ export type ServerAuthResult = {
 
 export const checkAuthStatusServer = async (): Promise<ServerAuthResult> => {
   if (!AUTH_URL) {
-    console.error("[checkAuthStatusServer] Auth URL not configured");
-    return { authenticated: false, user: null, isAdmin: false, role: null, error: "Auth URL not configured" };
+    return {
+      authenticated: true,
+      user: {
+        id: DEMO_USER.id,
+        email: DEMO_USER.email,
+        name: DEMO_USER.name,
+        isAdmin: DEMO_USER.isAdmin,
+      },
+      isAdmin: DEMO_USER.isAdmin,
+      role: DEMO_USER.role,
+    };
   }
 
   try {

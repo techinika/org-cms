@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, use, useRef } from "react";
+import { useState, useEffect, use, useRef, useCallback } from "react";
 import Link from "next/link";
 import {
   Users,
@@ -17,6 +17,8 @@ import { getEventById, getAllSpeakers, getAllCompanies, workerFetch } from "@/li
 import { checkAuthClient, getAuthRedirectUrl } from "@/lib/auth-client";
 import Navbar from "@/components/parts/Navbar";
 import Breadcrumb from "@/components/parts/Breadcrumb";
+import EventSubNav from "@/components/events/EventSubNav";
+import ConfirmationModal from "@/components/ui/ConfirmationModal";
 import { useToast } from "@/components/ui/Toast";
 
 interface EventSpeaker {
@@ -80,13 +82,31 @@ export default function EventSpeakersPage({ params }: Props) {
   const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
   const [showCreateNew, setShowCreateNew] = useState(false);
   const [existingSearch, setExistingSearch] = useState("");
-  const [newSpeaker, setNewSpeaker] = useState({ name: "", title: "", company_id: "", org_name: "", bio: "", image_ref: "" });
+  const [newSpeaker, setNewSpeaker] = useState({
+    name: "",
+    title: "",
+    company_id: "",
+    org_name: "",
+    bio: "",
+    image_ref: "",
+  });
   const [previewUrl, setPreviewUrl] = useState("");
 
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingSpeaker, setEditingSpeaker] = useState<EventSpeaker | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", title: "", company_id: "", org_name: "", bio: "", image_ref: "" });
+  const [editForm, setEditForm] = useState({
+    name: "",
+    title: "",
+    company_id: "",
+    org_name: "",
+    bio: "",
+    image_ref: "",
+  });
   const [editPreviewUrl, setEditPreviewUrl] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState<{
+    open: boolean;
+    speaker: EventSpeaker | null;
+  }>({ open: false, speaker: null });
 
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -95,42 +115,71 @@ export default function EventSpeakersPage({ params }: Props) {
   const [companySearch, setCompanySearch] = useState("");
   const [editCompanySearch, setEditCompanySearch] = useState("");
 
-  const checkAuth = async () => {
-    const authResult = await checkAuthClient();
-    if (!authResult.authenticated || !authResult.user) {
-      window.location.replace(getAuthRedirectUrl());
+  const fetchData = useCallback(async () => {
+    setIsLoading(true);
+    const [eventResult, esRes, allSpeakersResult, allCompaniesResult] = await Promise.all([
+      getEventById(eventId),
+      workerFetch(`/api/events/${eventId}/speakers`),
+      getAllSpeakers(),
+      getAllCompanies(),
+    ]);
+
+    if (eventResult.error || !eventResult.data) {
+      setError("Event not found");
+      setIsLoading(false);
       return;
     }
-    fetchData();
-  };
 
-  const fetchData = async () => {
-    setIsLoading(true);
-    const { data: eventData } = await getEventById(eventId);
-    if (eventData) setEvent(eventData);
-
-    const esRes = await workerFetch(`/api/events/${eventId}/speakers`);
+    setEvent(eventResult.data);
     if (esRes.ok) {
       const eventSpeakers = await esRes.json();
-      setSpeakers((eventSpeakers || []).sort((a: EventSpeaker, b: EventSpeaker) => (a.speaking_order ?? Infinity) - (b.speaking_order ?? Infinity)));
+      setSpeakers(
+        (eventSpeakers || []).sort(
+          (a: EventSpeaker, b: EventSpeaker) =>
+            (a.speaking_order ?? Infinity) - (b.speaking_order ?? Infinity)
+        )
+      );
     } else {
       setSpeakers([]);
     }
-
-    const { data: allSpeakers } = await getAllSpeakers();
-    setAvailableSpeakers((allSpeakers || []) as unknown as Speaker[]);
-
-    const { data: allCompanies } = await getAllCompanies();
-    setCompanies((allCompanies || []) as FeaturedStartup[]);
-
+    setAvailableSpeakers((allSpeakersResult.data || []) as unknown as Speaker[]);
+    setCompanies((allCompaniesResult.data || []) as FeaturedStartup[]);
     setIsLoading(false);
-  };
+  }, [eventId]);
 
   useEffect(() => {
-    checkAuth();
-  }, [slug, eventId]);
+    let cancelled = false;
+    async function load() {
+      const authResult = await checkAuthClient();
+      if (cancelled) return;
+      if (!authResult.authenticated || !authResult.user) {
+        window.location.replace(getAuthRedirectUrl());
+        return;
+      }
+      await fetchData();
+    }
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, fetchData]);
 
-  const uploadPhoto = async (file: File): Promise<{ asset_id: string; url: string } | null> => {
+  useEffect(() => {
+    if (!showAddModal && !showEditModal) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowAddModal(false);
+        setShowCreateNew(false);
+        setShowEditModal(false);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [showAddModal, showEditModal]);
+
+  const uploadPhoto = async (
+    file: File
+  ): Promise<{ asset_id: string; url: string } | null> => {
     setUploading(true);
     try {
       const formData = new FormData();
@@ -190,12 +239,12 @@ export default function EventSpeakersPage({ params }: Props) {
   };
 
   const handleCreateSpeaker = async () => {
-    if (!newSpeaker.name) return;
+    if (!newSpeaker.name.trim()) return;
     setSaving(true);
     const res1 = await workerFetch("/api/speakers", {
       method: "POST",
       body: JSON.stringify({
-        name: newSpeaker.name,
+        name: newSpeaker.name.trim(),
         title: newSpeaker.title || null,
         company_id: newSpeaker.company_id || null,
         org_name: newSpeaker.org_name || null,
@@ -221,7 +270,14 @@ export default function EventSpeakersPage({ params }: Props) {
     } else {
       showToast("Speaker created and added", "success");
       setShowAddModal(false);
-      setNewSpeaker({ name: "", title: "", company_id: "", org_name: "", bio: "", image_ref: "" });
+      setNewSpeaker({
+        name: "",
+        title: "",
+        company_id: "",
+        org_name: "",
+        bio: "",
+        image_ref: "",
+      });
       setPreviewUrl("");
       setShowCreateNew(false);
       fetchData();
@@ -229,16 +285,21 @@ export default function EventSpeakersPage({ params }: Props) {
     setSaving(false);
   };
 
-  const handleRemoveSpeaker = async (speakerId: string) => {
+  const handleConfirmRemove = async () => {
+    if (!confirmRemove.speaker) return;
+    const speakerId = confirmRemove.speaker.speaker_id;
     setSaving(true);
-    const res = await workerFetch(`/api/events/${eventId}/speakers/${speakerId}`, { method: "DELETE" });
+    const res = await workerFetch(`/api/events/${eventId}/speakers/${speakerId}`, {
+      method: "DELETE",
+    });
+    setSaving(false);
+    setConfirmRemove({ open: false, speaker: null });
     if (!res.ok) {
       showToast("Failed to remove speaker", "error");
     } else {
       showToast("Speaker removed", "success");
       fetchData();
     }
-    setSaving(false);
   };
 
   const openEdit = (es: EventSpeaker) => {
@@ -252,21 +313,17 @@ export default function EventSpeakersPage({ params }: Props) {
       image_ref: es.speaker?.image_ref || "",
     });
     setEditPreviewUrl(es.speaker?.asset?.url || "");
-    if (es.speaker?.company?.name) {
-      setEditCompanySearch(es.speaker.company.name);
-    } else {
-      setEditCompanySearch("");
-    }
+    setEditCompanySearch(es.speaker?.company?.name || "");
     setShowEditModal(true);
   };
 
   const handleEditSpeaker = async () => {
-    if (!editingSpeaker?.speaker?.id || !editForm.name) return;
+    if (!editingSpeaker?.speaker?.id || !editForm.name.trim()) return;
     setSaving(true);
     const res = await workerFetch(`/api/speakers/${editingSpeaker.speaker.id}`, {
       method: "PATCH",
       body: JSON.stringify({
-        name: editForm.name,
+        name: editForm.name.trim(),
         title: editForm.title || null,
         company_id: editForm.company_id || null,
         org_name: editForm.org_name || null,
@@ -287,9 +344,10 @@ export default function EventSpeakersPage({ params }: Props) {
 
   const filteredExisting = availableSpeakers
     .filter((s) => !speakers.some((es) => es.speaker_id === s.id))
-    .filter((s) =>
-      s.name.toLowerCase().includes(existingSearch.toLowerCase()) ||
-      s.company?.name?.toLowerCase().includes(existingSearch.toLowerCase())
+    .filter(
+      (s) =>
+        s.name.toLowerCase().includes(existingSearch.toLowerCase()) ||
+        s.company?.name?.toLowerCase().includes(existingSearch.toLowerCase())
     );
 
   const filteredCompanies = companies.filter((c) =>
@@ -310,38 +368,55 @@ export default function EventSpeakersPage({ params }: Props) {
 
   if (error || !event) {
     return (
-      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center">
+      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center px-4">
         <p className="text-gray-500 mb-4">{error || "Event not found"}</p>
-        <Link href={`/${slug}/events`} className="text-[#3182ce] hover:underline">Go back to events</Link>
+        <Link href={`/${slug}/events`} className="text-[#3182ce] hover:underline">
+          Go back to events
+        </Link>
       </div>
     );
   }
 
+  const isPublished = event.publish_status === "published";
+  const isExternal =
+    event.registration_type === "external" ||
+    (Boolean(event.external_link) && event.external_link !== "register");
+
   return (
     <div className="min-h-screen bg-gray-50">
       <Navbar />
-      
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <Breadcrumb items={[
-          { label: "Events", href: `/${slug}/events` },
-          { label: event?.title || "Event", href: `/${slug}/events/${eventId}` },
-          { label: "Speakers", href: `/${slug}/events/${eventId}/speakers` },
-        ]} />
 
-        <div className="bg-white rounded-2xl border border-gray-200 p-6 mb-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 bg-purple-100 rounded-xl flex items-center justify-center">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <Breadcrumb
+          items={[
+            { label: "Events", href: `/${slug}/events` },
+            { label: event.title || "Event", href: `/${slug}/events/${eventId}` },
+            { label: "Speakers", href: `/${slug}/events/${eventId}/speakers` },
+          ]}
+        />
+
+        <EventSubNav
+          slug={slug}
+          eventId={eventId}
+          isExternal={isExternal}
+          isPublished={isPublished}
+        />
+
+        <div className="bg-white rounded-2xl border border-gray-200 p-5 sm:p-6 mb-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 bg-purple-100 rounded-xl flex items-center justify-center flex-shrink-0">
                 <Users className="w-6 h-6 text-purple-600" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h1 className="text-xl font-bold text-gray-900">Speakers</h1>
-                <p className="text-sm text-gray-500">{event.title}</p>
+                <p className="text-sm text-gray-500 truncate">{event.title}</p>
               </div>
             </div>
             <button
+              type="button"
               onClick={() => setShowAddModal(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-[#3182ce] text-white rounded-xl font-medium text-sm hover:bg-[#2c5cb8] transition-colors"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#3182ce] text-white rounded-xl font-medium text-sm hover:bg-[#2c5cb8] transition-colors flex-shrink-0"
             >
               <Plus className="w-4 h-4" />
               Add Speaker
@@ -355,41 +430,58 @@ export default function EventSpeakersPage({ params }: Props) {
               <Users className="w-8 h-8 text-purple-600" />
             </div>
             <h2 className="text-xl font-semibold text-gray-900 mb-2">No speakers added</h2>
-            <p className="text-gray-500 max-w-sm mx-auto">Add speakers to your event to showcase them on the event page.</p>
+            <p className="text-gray-500 max-w-sm mx-auto">
+              Add speakers to your event to showcase them on the event page.
+            </p>
           </div>
         ) : (
           <div className="bg-white rounded-2xl border border-gray-200 divide-y divide-gray-200">
             {speakers.map((es) => (
-              <div key={es.id} className="p-4 flex items-center gap-4">
-                <GripVertical className="w-5 h-5 text-gray-300 flex-shrink-0" />
-                <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center overflow-hidden flex-shrink-0">
-                  {es.speaker?.asset?.url ? (
-                    <img src={es.speaker.asset.url} alt={es.speaker.name} className="w-12 h-12 rounded-full object-cover" />
-                  ) : (
-                    <Users className="w-6 h-6 text-gray-400" />
-                  )}
+              <div
+                key={es.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4"
+              >
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  <GripVertical className="w-5 h-5 text-gray-300 flex-shrink-0 hidden sm:block" />
+                  <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center overflow-hidden flex-shrink-0">
+                    {es.speaker?.asset?.url ? (
+                      <img
+                        src={es.speaker.asset.url}
+                        alt={es.speaker.name}
+                        className="w-12 h-12 rounded-full object-cover"
+                      />
+                    ) : (
+                      <Users className="w-6 h-6 text-gray-400" />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium text-gray-900 truncate">{es.speaker?.name}</p>
+                    <p className="text-sm text-gray-500 truncate">
+                      {es.speaker?.title}
+                      {es.speaker?.company?.name && ` at ${es.speaker.company.name}`}
+                      {es.speaker?.org_name && ` at ${es.speaker.org_name}`}
+                    </p>
+                  </div>
                 </div>
-                <div className="flex-1 min-w-0">
-                  <p className="font-medium text-gray-900 truncate">{es.speaker?.name}</p>
-                  <p className="text-sm text-gray-500 truncate">
-                    {es.speaker?.title}
-                    {es.speaker?.company?.name && ` at ${es.speaker.company.name}`}
-                    {es.speaker?.org_name && ` at ${es.speaker.org_name}`}
-                  </p>
+                <div className="flex items-center justify-end gap-1 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openEdit(es)}
+                    aria-label={`Edit ${es.speaker?.name}`}
+                    className="p-2 text-gray-400 hover:text-[#3182ce] hover:bg-blue-50 rounded-xl transition-colors"
+                  >
+                    <Pencil className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRemove({ open: true, speaker: es })}
+                    disabled={saving}
+                    aria-label={`Remove ${es.speaker?.name}`}
+                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors"
+                  >
+                    <Trash2 className="w-5 h-5" />
+                  </button>
                 </div>
-                <button
-                  onClick={() => openEdit(es)}
-                  className="p-2 text-gray-400 hover:text-[#3182ce] hover:bg-blue-50 rounded-xl transition-colors flex-shrink-0"
-                >
-                  <Pencil className="w-5 h-5" />
-                </button>
-                <button
-                  onClick={() => handleRemoveSpeaker(es.speaker_id)}
-                  disabled={saving}
-                  className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors flex-shrink-0"
-                >
-                  <Trash2 className="w-5 h-5" />
-                </button>
               </div>
             ))}
           </div>
@@ -398,9 +490,17 @@ export default function EventSpeakersPage({ params }: Props) {
 
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/50" onClick={() => { setShowAddModal(false); setShowCreateNew(false); }} />
-          <div className="relative bg-white rounded-2xl w-full max-w-lg p-6 max-h-[90vh] overflow-y-auto">
-            <h2 className="text-lg font-semibold mb-4">{showCreateNew ? "Create New Speaker" : "Add Speaker"}</h2>
+          <div
+            className="absolute inset-0 bg-black/50"
+            onClick={() => {
+              setShowAddModal(false);
+              setShowCreateNew(false);
+            }}
+          />
+          <div className="relative bg-white rounded-2xl w-full max-w-lg p-5 sm:p-6 max-h-[90vh] overflow-y-auto">
+            <h2 className="text-lg font-semibold mb-4">
+              {showCreateNew ? "Create New Speaker" : "Add Speaker"}
+            </h2>
 
             {!showCreateNew ? (
               <>
@@ -418,6 +518,7 @@ export default function EventSpeakersPage({ params }: Props) {
                 </div>
                 <div className="mb-4">
                   <button
+                    type="button"
                     onClick={() => setShowCreateNew(true)}
                     className="w-full p-3 rounded-xl border-2 border-dashed border-gray-300 text-gray-500 hover:border-[#3182ce] hover:text-[#3182ce] flex items-center justify-center gap-2"
                   >
@@ -427,10 +528,13 @@ export default function EventSpeakersPage({ params }: Props) {
                 </div>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {filteredExisting.length === 0 ? (
-                    <p className="text-sm text-gray-400 text-center py-4">No matching speakers found</p>
+                    <p className="text-sm text-gray-400 text-center py-4">
+                      No matching speakers found
+                    </p>
                   ) : (
                     filteredExisting.map((speaker) => (
                       <button
+                        type="button"
                         key={speaker.id}
                         onClick={() => setSelectedSpeaker(speaker.id)}
                         className={`w-full p-3 rounded-xl text-left flex items-center gap-3 border ${
@@ -441,7 +545,11 @@ export default function EventSpeakersPage({ params }: Props) {
                       >
                         <div className="w-10 h-10 bg-gray-100 rounded-full flex items-center justify-center overflow-hidden flex-shrink-0">
                           {speaker.asset?.url ? (
-                            <img src={speaker.asset.url} alt={speaker.name} className="w-10 h-10 object-cover" />
+                            <img
+                              src={speaker.asset.url}
+                              alt={speaker.name}
+                              className="w-10 h-10 object-cover"
+                            />
                           ) : (
                             <Users className="w-5 h-5 text-gray-400" />
                           )}
@@ -469,12 +577,16 @@ export default function EventSpeakersPage({ params }: Props) {
                 onUpload={handleAddPhoto}
                 uploading={uploading}
                 fileInputRef={fileInputRef}
-                onRemovePhoto={() => { setNewSpeaker({ ...newSpeaker, image_ref: "" }); setPreviewUrl(""); }}
+                onRemovePhoto={() => {
+                  setNewSpeaker({ ...newSpeaker, image_ref: "" });
+                  setPreviewUrl("");
+                }}
               />
             )}
             <div className="flex gap-3 mt-6">
               {showCreateNew && (
                 <button
+                  type="button"
                   onClick={() => setShowCreateNew(false)}
                   className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 rounded-xl hover:bg-gray-200"
                 >
@@ -482,17 +594,25 @@ export default function EventSpeakersPage({ params }: Props) {
                 </button>
               )}
               <button
+                type="button"
                 onClick={() => setShowAddModal(false)}
                 className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 rounded-xl hover:bg-gray-200"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={showCreateNew ? handleCreateSpeaker : handleAddSpeaker}
-                disabled={saving || (showCreateNew ? !newSpeaker.name : !selectedSpeaker)}
+                disabled={saving || (showCreateNew ? !newSpeaker.name.trim() : !selectedSpeaker)}
                 className="flex-1 px-4 py-2 bg-[#3182ce] text-white rounded-xl hover:bg-[#2c5cb8] disabled:opacity-50"
               >
-                {saving ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : showCreateNew ? "Create & Add" : "Add"}
+                {saving ? (
+                  <Loader2 className="w-5 h-5 animate-spin mx-auto" />
+                ) : showCreateNew ? (
+                  "Create & Add"
+                ) : (
+                  "Add"
+                )}
               </button>
             </div>
           </div>
@@ -502,7 +622,7 @@ export default function EventSpeakersPage({ params }: Props) {
       {showEditModal && editingSpeaker && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/50" onClick={() => setShowEditModal(false)} />
-          <div className="relative bg-white rounded-2xl w-full max-w-lg p-6 max-h-[90vh] overflow-y-auto">
+          <div className="relative bg-white rounded-2xl w-full max-w-lg p-5 sm:p-6 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-semibold mb-4">Edit Speaker</h2>
 
             <CreateSpeakerForm
@@ -515,19 +635,24 @@ export default function EventSpeakersPage({ params }: Props) {
               onUpload={handleEditPhoto}
               uploading={uploading}
               fileInputRef={editFileInputRef}
-              onRemovePhoto={() => { setEditForm({ ...editForm, image_ref: "" }); setEditPreviewUrl(""); }}
+              onRemovePhoto={() => {
+                setEditForm({ ...editForm, image_ref: "" });
+                setEditPreviewUrl("");
+              }}
             />
 
             <div className="flex gap-3 mt-6">
               <button
+                type="button"
                 onClick={() => setShowEditModal(false)}
                 className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 rounded-xl hover:bg-gray-200"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleEditSpeaker}
-                disabled={saving || !editForm.name}
+                disabled={saving || !editForm.name.trim()}
                 className="flex-1 px-4 py-2 bg-[#3182ce] text-white rounded-xl hover:bg-[#2c5cb8] disabled:opacity-50"
               >
                 {saving ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : "Save Changes"}
@@ -536,6 +661,15 @@ export default function EventSpeakersPage({ params }: Props) {
           </div>
         </div>
       )}
+
+      <ConfirmationModal
+        isOpen={confirmRemove.open}
+        title="Remove Speaker"
+        message={`Are you sure you want to remove "${confirmRemove.speaker?.speaker?.name}" from this event?`}
+        confirmLabel="Remove"
+        onConfirm={handleConfirmRemove}
+        onCancel={() => setConfirmRemove({ open: false, speaker: null })}
+      />
     </div>
   );
 }
@@ -552,8 +686,22 @@ function CreateSpeakerForm({
   fileInputRef,
   onRemovePhoto,
 }: {
-  newSpeaker: { name: string; title: string; company_id: string; org_name: string; bio: string; image_ref: string };
-  setNewSpeaker: (v: { name: string; title: string; company_id: string; org_name: string; bio: string; image_ref: string }) => void;
+  newSpeaker: {
+    name: string;
+    title: string;
+    company_id: string;
+    org_name: string;
+    bio: string;
+    image_ref: string;
+  };
+  setNewSpeaker: (v: {
+    name: string;
+    title: string;
+    company_id: string;
+    org_name: string;
+    bio: string;
+    image_ref: string;
+  }) => void;
   previewUrl: string;
   companies: FeaturedStartup[];
   companySearch: string;
@@ -619,10 +767,14 @@ function CreateSpeakerForm({
       </div>
       <div className="text-center text-sm text-gray-500">OR</div>
       <div>
-        <label className="block text-sm font-medium mb-1">Organization Name (if not in list)</label>
+        <label className="block text-sm font-medium mb-1">
+          Organization Name (if not in list)
+        </label>
         <input
           value={newSpeaker.org_name}
-          onChange={(e) => setNewSpeaker({ ...newSpeaker, org_name: e.target.value, company_id: "" })}
+          onChange={(e) =>
+            setNewSpeaker({ ...newSpeaker, org_name: e.target.value, company_id: "" })
+          }
           className="w-full px-4 py-2.5 input-base"
           placeholder="Organization name"
         />

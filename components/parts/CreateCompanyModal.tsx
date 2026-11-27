@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   X,
   Upload,
@@ -8,10 +8,19 @@ import {
   Loader2,
   Search,
   CheckCircle,
+  Plus,
 } from "lucide-react";
 import { FeaturedStartup } from "@/types/company";
-import { searchCompanies, claimCompany, getUserPendingRequestByCompany, removeUserCompany, createCompany, workerFetch } from "@/lib/worker";
+import {
+  searchCompanies,
+  claimCompany,
+  removeUserCompany,
+  createCompany,
+  deleteCompany,
+  workerFetch,
+} from "@/lib/worker";
 import CompanyLogo from "../ui/CompanyLogo";
+import { useToast } from "../ui/Toast";
 
 interface Props {
   isOpen: boolean;
@@ -20,6 +29,19 @@ interface Props {
   userId?: string;
   userCompanyIds?: string[];
   userPendingCompanyIds?: string[];
+  userRejectedCompanyIds?: string[];
+}
+
+function parseErrorMessage(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed?.error) return parsed.error;
+  } catch {
+    // Plain text error
+  }
+  return raw;
 }
 
 export default function CreateCompanyModal({
@@ -29,13 +51,16 @@ export default function CreateCompanyModal({
   userId,
   userCompanyIds = [],
   userPendingCompanyIds = [],
+  userRejectedCompanyIds = [],
 }: Props) {
+  const { showToast } = useToast();
   const [isLoading, setIsLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [logoPreview, setLogoPreview] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<FeaturedStartup[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [showCreateForm, setShowCreateForm] = useState(false);
   const [formData, setFormData] = useState({
     name: "",
     description: "",
@@ -48,36 +73,59 @@ export default function CreateCompanyModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
+  const handleClose = useCallback(() => {
+    setFormData({ name: "", description: "", logo_url: "", image_ref: "" });
+    setLogoPreview(null);
+    setSearchQuery("");
+    setSearchResults([]);
+    setSelectedCompany(null);
+    setShowCreateForm(false);
+    setErrors({});
+    onClose();
+  }, [onClose]);
+
   useEffect(() => {
-    if (!isOpen) {
-      setFormData({ name: "", description: "", logo_url: "", image_ref: "" });
-      setLogoPreview(null);
-      setSearchQuery("");
-      setSearchResults([]);
-      setSelectedCompany(null);
-      setErrors({});
-    }
-  }, [isOpen]);
+    if (!logoPreview || !logoPreview.startsWith("blob:")) return;
+    return () => {
+      URL.revokeObjectURL(logoPreview);
+    };
+  }, [logoPreview]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") handleClose();
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, handleClose]);
 
   useEffect(() => {
     if (searchTimeoutRef.current) {
       clearTimeout(searchTimeoutRef.current);
     }
 
-    if (searchQuery.length >= 2) {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length >= 2) {
+      let cancelled = false;
       searchTimeoutRef.current = setTimeout(async () => {
         setIsSearching(true);
         try {
-          const { data } = await searchCompanies(searchQuery);
-          setSearchResults(data || []);
+          const { data } = await searchCompanies(trimmed);
+          if (!cancelled) setSearchResults(data || []);
         } catch (error) {
           console.error("Search failed:", error);
         } finally {
-          setIsSearching(false);
+          if (!cancelled) setIsSearching(false);
         }
       }, 300);
-    } else {
-      setSearchResults([]);
+
+      return () => {
+        cancelled = true;
+        if (searchTimeoutRef.current) {
+          clearTimeout(searchTimeoutRef.current);
+        }
+      };
     }
 
     return () => {
@@ -91,29 +139,38 @@ export default function CreateCompanyModal({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    setErrors((prev) => ({ ...prev, logo: "" }));
     const previewUrl = URL.createObjectURL(file);
     setLogoPreview(previewUrl);
 
     setIsUploading(true);
     try {
-      const result = await fetch("/api/upload-image", {
-        method: "POST",
-        body: (() => {
-          const fd = new FormData();
-          fd.append("file", file);
-          fd.append("folder", "companies");
-          return fd;
-        })(),
-      }).then(r => r.json());
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("folder", "companies");
+      if (userId) fd.append("authorId", userId);
 
-      if (result.asset_id) {
-        setFormData((prev) => ({ ...prev, logo_url: result.url, image_ref: result.asset_id }));
-      } else {
+      const res = await fetch("/api/upload-image", {
+        method: "POST",
+        body: fd,
+      });
+      const result = await res.json().catch(() => ({}));
+
+      if (!res.ok || !result.asset_id) {
         throw new Error(result.error || "Upload failed");
       }
+
+      setFormData((prev) => ({
+        ...prev,
+        logo_url: result.url,
+        image_ref: result.asset_id,
+      }));
     } catch (error) {
       console.error("Failed to upload logo:", error);
-      setErrors((prev) => ({ ...prev, logo: "Failed to upload logo" }));
+      setLogoPreview(null);
+      const message = error instanceof Error ? error.message : "Failed to upload logo";
+      setErrors((prev) => ({ ...prev, logo: message }));
+      showToast(message, "error");
     } finally {
       setIsUploading(false);
     }
@@ -123,19 +180,28 @@ export default function CreateCompanyModal({
     if (!selectedCompany || !userId) return;
 
     setClaiming(true);
+    setErrors((prev) => ({ ...prev, submit: "" }));
     try {
       const { error: claimError } = await claimCompany(userId, selectedCompany.id, userId);
 
       if (claimError) throw claimError;
 
+      showToast(
+        selectedCompany.claimed
+          ? `Join request sent for ${selectedCompany.name}`
+          : `Claim request submitted for ${selectedCompany.name}`,
+        "success"
+      );
       onCreated(selectedCompany);
-      onClose();
+      handleClose();
     } catch (error) {
       console.error("Failed to request to join company:", error);
+      const message = parseErrorMessage(error, "Failed to submit request. Please try again.");
       setErrors((prev) => ({
         ...prev,
-        submit: "Failed to request to join. Please try again.",
+        submit: message,
       }));
+      showToast(message, "error");
     } finally {
       setClaiming(false);
     }
@@ -145,25 +211,23 @@ export default function CreateCompanyModal({
     if (!selectedCompany || !userId) return;
 
     setClaiming(true);
+    setErrors((prev) => ({ ...prev, submit: "" }));
     try {
-      const { data: requestData, error: findError } = await getUserPendingRequestByCompany(userId, selectedCompany.id);
-
-      if (findError || !requestData) {
-        throw new Error("Request not found");
-      }
-
       const { error: cancelError } = await removeUserCompany(userId, selectedCompany.id);
 
       if (cancelError) throw cancelError;
 
+      showToast("Request cancelled", "success");
       onCreated(selectedCompany);
-      onClose();
+      handleClose();
     } catch (error) {
       console.error("Failed to cancel request:", error);
+      const message = parseErrorMessage(error, "Failed to cancel request. Please try again.");
       setErrors((prev) => ({
         ...prev,
-        submit: "Failed to cancel request. Please try again.",
+        submit: message,
       }));
+      showToast(message, "error");
     } finally {
       setClaiming(false);
     }
@@ -178,26 +242,29 @@ export default function CreateCompanyModal({
     return Object.keys(newErrors).length === 0;
   };
 
-const slugify = (text: string) =>
+  const slugify = (text: string) =>
     text
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)/g, "");
 
-  const generateSlug = (name: string, id: string) => {
+  const generateSlug = (name: string) => {
     const timestamp = Date.now().toString(36);
-    return `${slugify(name)}-${timestamp}`;
+    const base = slugify(name) || "company";
+    return `${base}-${timestamp}`;
   };
 
   const handleCreateNewCompany = async () => {
     if (!validateForm() || !userId) return;
 
     setIsLoading(true);
+    setErrors((prev) => ({ ...prev, submit: "" }));
+    let createdCompanyId: string | null = null;
     try {
-      const tempSlug = generateSlug(formData.name, Math.random().toString(36));
+      const tempSlug = generateSlug(formData.name);
       const { data, error } = await createCompany({
-        name: formData.name,
-        description: formData.description || "",
+        name: formData.name.trim(),
+        description: formData.description.trim() || "",
         slug: tempSlug,
         logo_url: formData.logo_url || null,
         image_ref: formData.image_ref || null,
@@ -210,6 +277,7 @@ const slugify = (text: string) =>
 
       if (error) throw error;
       if (!data) throw new Error("Failed to create company");
+      createdCompanyId = data.id;
 
       const userRes = await workerFetch(`/api/companies/${data.id}/users`, {
         method: "POST",
@@ -221,13 +289,25 @@ const slugify = (text: string) =>
         }),
       });
 
-      if (!userRes.ok) throw new Error(await userRes.text());
+      if (!userRes.ok) {
+        const assocError = await userRes.text();
+        await deleteCompany(data.id).catch(() => {});
+        throw new Error(assocError || "Failed to link creator to company");
+      }
 
+      showToast(`${data.name} created successfully`, "success");
       onCreated(data);
-      onClose();
+      handleClose();
     } catch (error) {
       console.error("Failed to create company:", error);
-      setErrors((prev) => ({ ...prev, submit: "Failed to create company" }));
+      const message = parseErrorMessage(
+        error,
+        createdCompanyId
+          ? "Failed to complete company setup. Please try again."
+          : "Failed to create company"
+      );
+      setErrors((prev) => ({ ...prev, submit: message }));
+      showToast(message, "error");
     } finally {
       setIsLoading(false);
     }
@@ -235,8 +315,19 @@ const slugify = (text: string) =>
 
   if (!isOpen) return null;
 
+  const canShowCreateSection =
+    !selectedCompany &&
+    searchQuery.trim().length >= 2 &&
+    !isSearching &&
+    (searchResults.length === 0 || showCreateForm);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
+    >
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
         <div className="px-6 py-5 border-b border-gray-100 flex justify-between items-center">
           <div className="flex items-center gap-3">
@@ -251,8 +342,9 @@ const slugify = (text: string) =>
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="text-gray-400 hover:text-gray-600 hover:bg-gray-100 p-2 rounded-lg transition-colors"
+            aria-label="Close modal"
           >
             <X size={20} />
           </button>
@@ -273,12 +365,15 @@ const slugify = (text: string) =>
                 placeholder="Search or enter company name..."
                 value={searchQuery}
                 onChange={(e) => {
-                  setSearchQuery(e.target.value);
+                  const val = e.target.value;
+                  setSearchQuery(val);
                   setSelectedCompany(null);
-                  if (searchResults.length === 0) {
-                    setFormData((prev) => ({ ...prev, name: e.target.value }));
+                  setShowCreateForm(false);
+                  if (val.trim().length < 2) {
+                    setSearchResults([]);
                   }
-                  if (errors.name) setErrors({ ...errors, name: "" });
+                  setFormData((prev) => ({ ...prev, name: val }));
+                  if (errors.name) setErrors((prev) => ({ ...prev, name: "" }));
                 }}
               />
               {isSearching && (
@@ -289,47 +384,73 @@ const slugify = (text: string) =>
               <p className="text-xs text-red-500 mt-1">{errors.name}</p>
             )}
 
-            {searchResults.length > 0 && !selectedCompany && (
-              <div className="mt-2 border border-gray-200 rounded-xl max-h-48 overflow-y-auto">
-                {searchResults.map((company) => (
-                  <button
-                    key={company.id}
-                    onClick={() => {
-                      setSelectedCompany(company);
-                      setSearchQuery(company.name);
-                    }}
-                    className="w-full px-4 py-3 flex items-center gap-3 hover:bg-gray-50 border-b border-gray-100 last:border-0"
-                  >
-                    <div className="w-10 h-10 rounded-lg flex items-center justify-center overflow-hidden">
-                      <CompanyLogo company={company} size="sm" />
-                    </div>
-                    <div className="text-left">
-                      <p className="text-sm font-medium text-gray-900">
-                        {company.name}
-                      </p>
-                      {company.description && (
-                        <p className="text-xs text-gray-500 truncate max-w-[200px]">
-                          {company.description}
-                        </p>
-                      )}
-                    </div>
-                    {company.claimed && !userPendingCompanyIds.includes(company.id) && !userCompanyIds.includes(company.id) && (
-                      <span className="ml-auto text-xs text-blue-600 bg-blue-50 px-2 py-1 rounded-full">
-                        Claimed
-                      </span>
-                    )}
-                    {userPendingCompanyIds.includes(company.id) && (
-                      <span className="ml-auto text-xs text-orange-600 bg-orange-50 px-2 py-1 rounded-full">
-                        Pending Request
-                      </span>
-                    )}
-                    {userCompanyIds.includes(company.id) && (
-                      <span className="ml-auto text-xs text-green-600 bg-green-50 px-2 py-1 rounded-full">
-                        Member
-                      </span>
-                    )}
-                  </button>
-                ))}
+            {searchResults.length > 0 && !selectedCompany && !showCreateForm && (
+              <div className="mt-2 space-y-2">
+                <div className="border border-gray-200 rounded-xl max-h-48 overflow-y-auto">
+                  {searchResults.map((company) => {
+                    const isMember = userCompanyIds.includes(company.id);
+                    const isPending = userPendingCompanyIds.includes(company.id);
+                    const isRejected = userRejectedCompanyIds.includes(company.id);
+                    return (
+                      <button
+                        key={company.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedCompany(company);
+                          setSearchQuery(company.name);
+                          setShowCreateForm(false);
+                        }}
+                        className="w-full px-4 py-3 flex items-center gap-3 hover:bg-gray-50 border-b border-gray-100 last:border-0"
+                      >
+                        <div className="w-10 h-10 rounded-lg flex items-center justify-center overflow-hidden flex-shrink-0">
+                          <CompanyLogo company={company} size="sm" />
+                        </div>
+                        <div className="text-left min-w-0">
+                          <p className="text-sm font-medium text-gray-900 truncate">
+                            {company.name}
+                          </p>
+                          {company.description && (
+                            <p className="text-xs text-gray-500 truncate max-w-[200px]">
+                              {company.description}
+                            </p>
+                          )}
+                        </div>
+                        {isMember ? (
+                          <span className="ml-auto text-xs text-green-600 bg-green-50 px-2 py-1 rounded-full flex-shrink-0">
+                            Member
+                          </span>
+                        ) : isPending ? (
+                          <span className="ml-auto text-xs text-orange-600 bg-orange-50 px-2 py-1 rounded-full flex-shrink-0">
+                            Pending Request
+                          </span>
+                        ) : isRejected ? (
+                          <span className="ml-auto text-xs text-red-600 bg-red-50 px-2 py-1 rounded-full flex-shrink-0">
+                            Rejected
+                          </span>
+                        ) : company.claimed ? (
+                          <span className="ml-auto text-xs text-blue-600 bg-blue-50 px-2 py-1 rounded-full flex-shrink-0">
+                            Claimed
+                          </span>
+                        ) : (
+                          <span className="ml-auto text-xs text-emerald-600 bg-emerald-50 px-2 py-1 rounded-full flex-shrink-0">
+                            Unclaimed
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormData((prev) => ({ ...prev, name: searchQuery.trim() }));
+                    setShowCreateForm(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium text-[#3182ce] bg-blue-50/70 hover:bg-blue-50 border border-blue-200/70 rounded-xl transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Not listed? Create &ldquo;{searchQuery.trim()}&rdquo; as a new company
+                </button>
               </div>
             )}
           </div>
@@ -345,7 +466,15 @@ const slugify = (text: string) =>
                     {selectedCompany.name}
                   </p>
                   <p className="text-xs text-gray-500">
-                    {userCompanyIds.includes(selectedCompany.id) ? "You are a member" : selectedCompany.claimed ? "Claimed" : "Available"}
+                    {userCompanyIds.includes(selectedCompany.id)
+                      ? "You are a member"
+                      : userPendingCompanyIds.includes(selectedCompany.id)
+                      ? "Request awaiting approval"
+                      : userRejectedCompanyIds.includes(selectedCompany.id)
+                      ? "Previous request was rejected"
+                      : selectedCompany.claimed
+                      ? "Claimed"
+                      : "Available to claim"}
                   </p>
                 </div>
               </div>
@@ -361,6 +490,7 @@ const slugify = (text: string) =>
                 </div>
               ) : userPendingCompanyIds.includes(selectedCompany.id) ? (
                 <button
+                  type="button"
                   onClick={handleCancelRequest}
                   disabled={claiming}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -376,6 +506,7 @@ const slugify = (text: string) =>
                 </button>
               ) : selectedCompany.claimed ? (
                 <button
+                  type="button"
                   onClick={handleClaimCompany}
                   disabled={claiming}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -385,12 +516,15 @@ const slugify = (text: string) =>
                   ) : (
                     <>
                       <CheckCircle className="w-4 h-4" />
-                      Request to Join
+                      {userRejectedCompanyIds.includes(selectedCompany.id)
+                        ? "Request to Join Again"
+                        : "Request to Join"}
                     </>
                   )}
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={handleClaimCompany}
                   disabled={claiming}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -408,18 +542,31 @@ const slugify = (text: string) =>
             </div>
           )}
 
-          {!selectedCompany && searchQuery.length >= 2 && !isSearching && searchResults.length === 0 && (
-            <div className="text-center py-4 bg-gray-50 rounded-xl">
-              <p className="text-sm text-gray-500 mb-3">
-                No companies found with this name
-              </p>
+          {canShowCreateSection && (
+            <div className="py-4 bg-gray-50 rounded-xl">
+              <div className="flex items-center justify-between px-4 mb-3">
+                <p className="text-sm text-gray-600 font-medium">
+                  {searchResults.length === 0
+                    ? "No companies found with this name"
+                    : "Create a new company profile"}
+                </p>
+                {searchResults.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateForm(false)}
+                    className="text-xs text-[#3182ce] hover:underline"
+                  >
+                    Back to search results
+                  </button>
+                )}
+              </div>
 
               <div className="space-y-4 px-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1.5">
                     Description
                   </label>
-                    <textarea
+                  <textarea
                     className={`input-base resize-none${errors.description ? " border-red-500" : ""}`}
                     placeholder="Brief description of your company (optional)..."
                     rows={3}
@@ -469,9 +616,13 @@ const slugify = (text: string) =>
                       Optional: Upload a logo
                     </span>
                   </div>
+                  {errors.logo && (
+                    <p className="text-xs text-red-500 mt-1.5">{errors.logo}</p>
+                  )}
                 </div>
 
                 <button
+                  type="button"
                   onClick={handleCreateNewCompany}
                   disabled={isLoading || isUploading || !userId}
                   className="w-full px-5 py-2.5 text-sm font-medium text-white bg-[#3182ce] hover:bg-[#2c5cb8] rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
