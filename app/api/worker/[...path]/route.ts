@@ -36,6 +36,7 @@ async function dispatch(
     const cookieStore = await cookies();
     const headers: Record<string, string> = {
       Accept: "application/json",
+      "User-Agent": "Techinika-OrgCMS/1.0",
     };
 
     const contentType = request.headers.get("content-type");
@@ -74,6 +75,25 @@ async function dispatch(
     const responseBody = await upstream.text();
     const upstreamContentType =
       upstream.headers.get("content-type") || "application/json";
+
+    if (
+      upstreamContentType.includes("text/html") ||
+      responseBody.trimStart().startsWith("<!DOCTYPE") ||
+      responseBody.trimStart().startsWith("<html")
+    ) {
+      const isCloudflareChallenge =
+        responseBody.includes("cf_chl_opt") ||
+        responseBody.includes("challenges.cloudflare.com") ||
+        responseBody.includes("Just a moment...");
+      return NextResponse.json(
+        {
+          error: isCloudflareChallenge
+            ? "Request blocked by Cloudflare challenge on API worker. Add a WAF Skip rule for X-API-Key or set WORKER_API_URL to the workers.dev URL."
+            : `API worker returned an unexpected HTML error (${upstream.status})`,
+        },
+        { status: upstream.ok ? 502 : upstream.status },
+      );
+    }
 
     return new NextResponse(responseBody, {
       status: upstream.status,

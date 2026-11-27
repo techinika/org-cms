@@ -289,7 +289,7 @@ export default function CreateCompanyModal({
         }),
       });
 
-      if (!userRes.ok) {
+      if (!userRes.ok && userRes.status !== 409) {
         const assocError = await userRes.text();
         await deleteCompany(data.id).catch(() => {});
         throw new Error(assocError || "Failed to link creator to company");

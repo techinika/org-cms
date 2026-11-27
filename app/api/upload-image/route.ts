@@ -72,7 +72,10 @@ export async function POST(request: NextRequest) {
       formData.set("authorId", auth.user.id);
     }
 
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "User-Agent": "Techinika-OrgCMS/1.0",
+    };
     if (process.env.WORKER_API_KEY) {
       headers["X-API-Key"] = process.env.WORKER_API_KEY;
     }
@@ -85,6 +88,27 @@ export async function POST(request: NextRequest) {
     });
 
     const rawText = await res.text();
+    const contentType = res.headers.get("content-type") || "";
+    const isHtmlResponse =
+      contentType.includes("text/html") ||
+      rawText.trimStart().startsWith("<!DOCTYPE") ||
+      rawText.trimStart().startsWith("<html");
+
+    if (isHtmlResponse) {
+      const isCloudflareChallenge =
+        rawText.includes("cf_chl_opt") ||
+        rawText.includes("challenges.cloudflare.com") ||
+        rawText.includes("Just a moment...");
+      return NextResponse.json(
+        {
+          error: isCloudflareChallenge
+            ? "Upload blocked by Cloudflare challenge on uploads worker. Add a Cloudflare WAF Skip rule for X-API-Key / /api/upload, or set UPLOADS_WORKER_URL to the workers.dev URL."
+            : `Uploads worker returned an unexpected HTML error (${res.status})`,
+        },
+        { status: res.ok ? 502 : res.status }
+      );
+    }
+
     let data: Record<string, unknown> = {};
     try {
       data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};

@@ -89,6 +89,8 @@ export async function POST(request: NextRequest) {
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
+      Accept: "application/json",
+      "User-Agent": "Techinika-OrgCMS/1.0",
     };
     if (process.env.WORKER_API_KEY) {
       headers["X-API-Key"] = process.env.WORKER_API_KEY;
@@ -107,6 +109,27 @@ export async function POST(request: NextRequest) {
     });
 
     const rawText = await res.text();
+    const contentType = res.headers.get("content-type") || "";
+    const isHtmlResponse =
+      contentType.includes("text/html") ||
+      rawText.trimStart().startsWith("<!DOCTYPE") ||
+      rawText.trimStart().startsWith("<html");
+
+    if (isHtmlResponse) {
+      const isCloudflareChallenge =
+        rawText.includes("cf_chl_opt") ||
+        rawText.includes("challenges.cloudflare.com") ||
+        rawText.includes("Just a moment...");
+      return NextResponse.json(
+        {
+          error: isCloudflareChallenge
+            ? "AI request blocked by Cloudflare challenge on AI worker. Add a WAF Skip rule for X-API-Key or set AI_WORKER_URL to the workers.dev URL."
+            : `AI worker returned an unexpected HTML error (${res.status})`,
+        },
+        { status: res.ok ? 502 : res.status }
+      );
+    }
+
     let data: Record<string, unknown> = {};
     try {
       data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
