@@ -38,10 +38,17 @@ export async function checkAuthClient(): Promise<{
     }
 
     const data = await response.json();
+    const resolvedIsAdmin = Boolean(
+      data.isAdmin || data.user?.isAdmin || data.role === "admin"
+    );
+    const resolvedUser = data.user
+      ? { ...data.user, isAdmin: resolvedIsAdmin }
+      : null;
+
     return {
-      authenticated: data.authenticated || false,
-      user: data.user || null,
-      isAdmin: data.isAdmin || false,
+      authenticated: Boolean(data.authenticated),
+      user: resolvedUser,
+      isAdmin: resolvedIsAdmin,
       profilePicture: data.profilePicture || null,
       name: data.name || null,
     };
@@ -50,10 +57,19 @@ export async function checkAuthClient(): Promise<{
   }
 }
 
-export function getAuthRedirectUrl(path: string = "/"): string {
+export function getAuthRedirectUrl(path?: string): string {
+  const currentPath =
+    path ??
+    (typeof window !== "undefined"
+      ? `${window.location.pathname}${window.location.search}`
+      : "/");
+
   if (!AUTH_URL) {
-    return path;
+    return currentPath;
   }
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
-  return `${AUTH_URL}/status?redirect=${encodeURIComponent(baseUrl)}${path}`;
+  const baseUrl =
+    typeof window !== "undefined"
+      ? window.location.origin
+      : process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
+  return `${AUTH_URL}/status?redirect=${encodeURIComponent(`${baseUrl}${currentPath}`)}`;
 }

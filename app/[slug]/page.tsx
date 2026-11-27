@@ -152,7 +152,7 @@ export default function CompanyPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = use(params);
-  const { user, isLoading: authLoading } = useAuth();
+  const { user, isLoading: authLoading, isAdmin } = useAuth();
   const [company, setCompany] = useState<FeaturedStartup | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -180,10 +180,11 @@ export default function CompanyPage({
       }
       setCompany(data);
 
+      const effectiveIsAdmin = Boolean(isAdmin || currentUser.isAdmin);
       const { isMember: member, role } = await isUserCompanyMember(
         currentUser.id,
         data.id,
-        Boolean(currentUser.isAdmin)
+        effectiveIsAdmin
       );
       if (cancelled) return;
       setIsMember(member);
@@ -193,7 +194,7 @@ export default function CompanyPage({
         return;
       }
 
-      const resolvedRole = resolveDashboardRole(role, currentUser.isAdmin);
+      const resolvedRole = resolveDashboardRole(role, effectiveIsAdmin);
       setRawRole(role);
       setDashboardRole(resolvedRole);
 
@@ -246,7 +247,7 @@ export default function CompanyPage({
     return () => {
       cancelled = true;
     };
-  }, [authLoading, user, slug]);
+  }, [authLoading, user, isAdmin, slug]);
 
   if (authLoading || isLoading) {
     return (

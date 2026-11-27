@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { checkAuthStatusServer } from "@/lib/auth-server";
 import { handleMockWorkerRequest } from "@/lib/mock-worker";
 
@@ -17,30 +17,62 @@ type MembershipRow = {
 };
 
 function buildWorkerHeaders(cookieStore: Awaited<ReturnType<typeof cookies>>): Record<string, string> {
-  const headers: Record<string, string> = {
+  const reqHeaders: Record<string, string> = {
     Accept: "application/json",
   };
   const cookieHeader = cookieStore.toString();
   if (cookieHeader) {
-    headers.cookie = cookieHeader;
+    reqHeaders.cookie = cookieHeader;
   }
   const token = cookieStore.get("sb-access-token")?.value;
   if (token) {
-    headers.Authorization = `Bearer ${token}`;
+    reqHeaders.Authorization = `Bearer ${token}`;
   }
   if (process.env.WORKER_API_KEY) {
-    headers["X-API-Key"] = process.env.WORKER_API_KEY;
+    reqHeaders["X-API-Key"] = process.env.WORKER_API_KEY;
   }
-  return headers;
+  return reqHeaders;
 }
 
-async function getMemberships(userId: string): Promise<MembershipRow[]> {
+function extractCompanyId(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+  if (typeof obj.id === "string" && obj.id) return obj.id;
+  if (obj.data && typeof obj.data === "object") {
+    const nested = obj.data as Record<string, unknown>;
+    if (typeof nested.id === "string" && nested.id) return nested.id;
+  }
+  if (obj.company && typeof obj.company === "object") {
+    const nested = obj.company as Record<string, unknown>;
+    if (typeof nested.id === "string" && nested.id) return nested.id;
+  }
+  return null;
+}
+
+function sharesAuthDomain(requestHost: string): boolean {
+  if (!AUTH_URL || !requestHost) return true;
+  try {
+    const authHost = new URL(AUTH_URL).hostname;
+    const reqHostname = requestHost.split(":")[0].toLowerCase();
+    const authParts = authHost.split(".");
+    const reqParts = reqHostname.split(".");
+    const authRoot = authParts.slice(-2).join(".");
+    const reqRoot = reqParts.slice(-2).join(".");
+    return reqHostname === authHost || (authRoot.length > 0 && reqRoot === authRoot);
+  } catch {
+    return false;
+  }
+}
+
+async function getMembershipsServer(
+  userId: string
+): Promise<{ ok: boolean; rows: MembershipRow[] }> {
   try {
     if (!WORKER_API_URL) {
       const res = await handleMockWorkerRequest(`/api/users/${userId}/companies`, { method: "GET" });
-      if (!res.ok) return [];
+      if (!res.ok) return { ok: false, rows: [] };
       const data = (await res.json()) as MembershipRow[];
-      return Array.isArray(data) ? data : [];
+      return { ok: true, rows: Array.isArray(data) ? data : [] };
     }
     const cookieStore = await cookies();
     const res = await fetch(`${WORKER_API_URL}/api/users/${userId}/companies`, {
@@ -48,11 +80,11 @@ async function getMemberships(userId: string): Promise<MembershipRow[]> {
       headers: buildWorkerHeaders(cookieStore),
       cache: "no-store",
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { ok: false, rows: [] };
     const data = (await res.json()) as MembershipRow[];
-    return Array.isArray(data) ? data : [];
+    return { ok: true, rows: Array.isArray(data) ? data : [] };
   } catch {
-    return [];
+    return { ok: false, rows: [] };
   }
 }
 
@@ -64,51 +96,82 @@ export default async function CompanyLayout({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  const reqHeaders = await headers();
+  const reqHost = reqHeaders.get("x-forwarded-host") || reqHeaders.get("host") || "";
+  const reqProto = reqHeaders.get("x-forwarded-proto") || "https";
+
+  // On cross-origin preview domains (e.g. localhost or *.run.app), auth cookies live on AUTH_URL's
+  // domain and are not present in Next.js server cookies(). Let the client pages verify auth &
+  // membership via checkAuthClient() + workerFetch() with credentials: "include", matching Home.
+  if (AUTH_URL && !sharesAuthDomain(reqHost)) {
+    return <>{children}</>;
+  }
 
   const auth = await checkAuthStatusServer();
   if (!auth.authenticated || !auth.user) {
-    redirect(AUTH_URL ? `${AUTH_URL}/status?redirect=${encodeURIComponent(`${BASE_URL}/${slug}`)}` : "/");
+    const origin = reqHost ? `${reqProto}://${reqHost}` : BASE_URL;
+    redirect(AUTH_URL ? `${AUTH_URL}/status?redirect=${encodeURIComponent(`${origin}/${slug}`)}` : "/");
   }
 
-  let company: { id: string } | null = null;
+  let companyId: string | null = null;
+  let companyNotFound = false;
+
   try {
     if (!WORKER_API_URL) {
       const companyRes = await handleMockWorkerRequest(
         `/api/companies/by-slug/${encodeURIComponent(slug)}`,
         { method: "GET" },
       );
-      if (companyRes.ok) {
-        company = (await companyRes.json()) as { id: string } | null;
+      if (companyRes.status === 404) {
+        companyNotFound = true;
+      } else if (companyRes.ok) {
+        companyId = extractCompanyId(await companyRes.json());
       }
     } else {
       const cookieStore = await cookies();
-      const companyRes = await fetch(
+      const workerHeaders = buildWorkerHeaders(cookieStore);
+      let companyRes = await fetch(
         `${WORKER_API_URL}/api/companies/by-slug/${encodeURIComponent(slug)}`,
         {
-          headers: buildWorkerHeaders(cookieStore),
+          headers: workerHeaders,
           cache: "no-store",
         },
       );
-      if (companyRes.ok) {
-        company = (await companyRes.json()) as { id: string } | null;
+      if (companyRes.status === 404) {
+        // Fallback in case the route param is a company ID rather than slug
+        companyRes = await fetch(
+          `${WORKER_API_URL}/api/companies/${encodeURIComponent(slug)}`,
+          {
+            headers: workerHeaders,
+            cache: "no-store",
+          },
+        );
+      }
+      if (companyRes.status === 404) {
+        companyNotFound = true;
+      } else if (companyRes.ok) {
+        companyId = extractCompanyId(await companyRes.json());
       }
     }
   } catch {
-    company = null;
+    companyId = null;
   }
 
-  if (!company) {
+  if (companyNotFound) {
     redirect("/");
   }
 
-  // Platform admins can access any company.
-  if (!auth.isAdmin) {
-    const memberships = await getMemberships(auth.user.id);
-    const isMember = memberships.some(
-      (m) => m.company_id === company.id && (m.status === "accepted" || m.status === "active"),
-    );
-    if (!isMember) {
-      redirect("/");
+  // Only enforce server-side membership redirect when we definitively resolved both
+  // the company ID and the user's membership list; otherwise defer to the page's client check.
+  if (!auth.isAdmin && companyId) {
+    const memberships = await getMembershipsServer(auth.user.id);
+    if (memberships.ok) {
+      const isMember = memberships.rows.some(
+        (m) => m.company_id === companyId && (m.status === "accepted" || m.status === "active"),
+      );
+      if (!isMember) {
+        redirect("/");
+      }
     }
   }
 

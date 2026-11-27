@@ -45,11 +45,17 @@ export const checkAuthStatusServer = async (): Promise<ServerAuthResult> => {
     }
 
     const data = await response.json();
+    const resolvedIsAdmin = Boolean(
+      data.isAdmin || data.user?.isAdmin || data.role === "admin"
+    );
+    const resolvedUser = data.user
+      ? { ...data.user, isAdmin: resolvedIsAdmin }
+      : null;
 
     return {
-      authenticated: data.authenticated || false,
-      user: data.user || null,
-      isAdmin: data.isAdmin || false,
+      authenticated: Boolean(data.authenticated),
+      user: resolvedUser,
+      isAdmin: resolvedIsAdmin,
       role: data.role || null,
     };
   } catch (error) {

@@ -30,7 +30,7 @@ export default function CompanyProfilePage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = use(params);
-  const { user, isLoading: authLoading } = useAuth();
+  const { user, isLoading: authLoading, isAdmin } = useAuth();
   const { showToast } = useToast();
   const [company, setCompany] = useState<FeaturedStartup | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -71,10 +71,11 @@ export default function CompanyProfilePage({
       }
       setCompany(data);
 
+      const effectiveIsAdmin = Boolean(isAdmin || currentUser.isAdmin);
       const { isMember: member, isDirectMember: direct } = await isUserCompanyMember(
         currentUser.id,
         data.id,
-        Boolean(currentUser.isAdmin)
+        effectiveIsAdmin
       );
       if (cancelled) return;
       setIsMember(member);
@@ -107,7 +108,7 @@ export default function CompanyProfilePage({
     return () => {
       cancelled = true;
     };
-  }, [authLoading, user, slug]);
+  }, [authLoading, user, isAdmin, slug]);
 
   const handleLogoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
