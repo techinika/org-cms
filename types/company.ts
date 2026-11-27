@@ -143,7 +143,7 @@ export interface Opportunity {
 }
 
 export type ApplicationProgress = "pending" | "in_review" | "interview_pending" | "technical_exam_pending" | "contract_signing_pending" | "not_proceeding" | "hired" | "quit" | "rejected";
-export type ApplicationStatus = "in_review" | "interview_pending" | "hired" | "quit" | "contract_sign_pending" | "starting_job_pending" | "started_internship" | "started_job" | "rejected";
+export type ApplicationStatus = "pending" | "in_review" | "interview_pending" | "technical_exam_pending" | "contract_signing_pending" | "not_proceeding" | "hired" | "quit" | "contract_sign_pending" | "starting_job_pending" | "started_internship" | "started_job" | "rejected";
 
 export interface Application {
   id: string;

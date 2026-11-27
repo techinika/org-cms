@@ -44,6 +44,7 @@ export default function EventRegisterPage({ params }: Props) {
   const [submitted, setSubmitted] = useState(false);
   const [registrationId, setRegistrationId] = useState<string | null>(null);
   const [emailSent, setEmailSent] = useState(false);
+  const [registrationCount, setRegistrationCount] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -67,12 +68,21 @@ export default function EventRegisterPage({ params }: Props) {
       }
       setEvent(eventData);
 
-      const { data: ticketsData } = await getEventTickets(eventId);
-      if (!cancelled) setTickets(ticketsData || []);
-
-      const { data: metaData } = await getEventMetaDetails(eventId);
+      const [{ data: ticketsData }, { data: metaData }, regsRes] = await Promise.all([
+        getEventTickets(eventId),
+        getEventMetaDetails(eventId),
+        workerFetch(`/api/events/${eventId}/registrations`),
+      ]);
       if (!cancelled) {
+        setTickets(ticketsData || []);
         setMeta(metaData);
+        if (regsRes.ok) {
+          const regs = (await regsRes.json().catch(() => [])) as Array<{ status?: string }>;
+          const activeCount = Array.isArray(regs)
+            ? regs.filter((r) => r.status !== "cancelled").length
+            : 0;
+          setRegistrationCount(activeCount);
+        }
         setIsLoading(false);
       }
     }
@@ -90,8 +100,22 @@ export default function EventRegisterPage({ params }: Props) {
     return meta?.is_free ?? true;
   };
 
+  const isRegistrationClosed = meta?.registration_open === false;
+  const isAtCapacity =
+    typeof meta?.capacity === "number" &&
+    meta.capacity > 0 &&
+    registrationCount >= meta.capacity;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isRegistrationClosed) {
+      setSubmitError("Registration for this event is currently closed.");
+      return;
+    }
+    if (isAtCapacity) {
+      setSubmitError("This event has reached full capacity.");
+      return;
+    }
     if (!formData.name || !formData.email) {
       setSubmitError("Name and email are required");
       return;
@@ -330,6 +354,42 @@ export default function EventRegisterPage({ params }: Props) {
                 Back to Event
               </Link>
             </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isRegistrationClosed || isAtCapacity) {
+    return (
+      <div className="min-h-screen bg-gray-50">
+        <Navbar />
+        <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <Breadcrumb
+            items={[
+              { label: "Events", href: `/${slug}/events` },
+              { label: event.title, href: `/${slug}/events/${eventId}` },
+              { label: "Register", href: `/${slug}/events/${eventId}/register` },
+            ]}
+          />
+          <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center">
+            <div className="w-16 h-16 bg-amber-50 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <AlertCircle className="w-8 h-8 text-amber-600" />
+            </div>
+            <h1 className="text-xl font-bold text-gray-900 mb-2">
+              {isRegistrationClosed ? "Registration Closed" : "Event at Full Capacity"}
+            </h1>
+            <p className="text-sm text-gray-600 mb-6">
+              {isRegistrationClosed
+                ? `Registrations for ${event.title} are currently closed.`
+                : `All ${meta?.capacity} spots for ${event.title} have been filled.`}
+            </p>
+            <Link
+              href={`/${slug}/events/${eventId}`}
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#3182ce] text-white rounded-xl text-sm font-medium hover:bg-[#2c5cb8] transition-colors"
+            >
+              Back to Event
+            </Link>
           </div>
         </div>
       </div>

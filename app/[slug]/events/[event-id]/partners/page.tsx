@@ -131,6 +131,13 @@ export default function EventPartnersPage({ params }: Props) {
   }, [slug, fetchData]);
 
   useEffect(() => {
+    if (!logoPreview || !logoPreview.startsWith("blob:")) return;
+    return () => {
+      URL.revokeObjectURL(logoPreview);
+    };
+  }, [logoPreview]);
+
+  useEffect(() => {
     if (!showAddModal && !showEditModal) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {

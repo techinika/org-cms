@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { cookies, headers } from "next/headers";
 import { checkAuthStatusServer } from "@/lib/auth-server";
 import { handleMockWorkerRequest } from "@/lib/mock-worker";
+import CompanyAccessGuard from "@/components/parts/CompanyAccessGuard";
 
 const AUTH_URL = (process.env.NEXT_PUBLIC_AUTH_URL || "").replace(/\/+$/, "");
 const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
@@ -104,7 +105,7 @@ export default async function CompanyLayout({
   // domain and are not present in Next.js server cookies(). Let the client pages verify auth &
   // membership via checkAuthClient() + workerFetch() with credentials: "include", matching Home.
   if (AUTH_URL && !sharesAuthDomain(reqHost)) {
-    return <>{children}</>;
+    return <CompanyAccessGuard>{children}</CompanyAccessGuard>;
   }
 
   const auth = await checkAuthStatusServer();
@@ -175,5 +176,5 @@ export default async function CompanyLayout({
     }
   }
 
-  return <>{children}</>;
+  return <CompanyAccessGuard>{children}</CompanyAccessGuard>;
 }

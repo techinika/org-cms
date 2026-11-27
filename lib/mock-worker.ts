@@ -677,6 +677,11 @@ export async function handleMockWorkerRequest(
       slug: (body.slug as string | null) ?? uid("company"),
       claimed: body.claimed !== undefined ? Boolean(body.claimed) : false,
       is_published: true,
+      opportunity_tier: "free",
+      opportunity_listings_purchased: 0,
+      opportunity_listings_used: 0,
+      subscription_started_at: null,
+      subscription_expires_at: null,
     };
     store.companies.unshift(company);
     return jsonResponse(hydrateCompany(store, company), 201);
@@ -1360,6 +1365,8 @@ export async function handleMockWorkerRequest(
       pending: allOppApps.filter((a) => getLatestStatus(a) === "pending").length,
       in_review: allOppApps.filter((a) => getLatestStatus(a) === "in_review").length,
       interview_pending: allOppApps.filter((a) => getLatestStatus(a) === "interview_pending").length,
+      technical_exam_pending: allOppApps.filter((a) => getLatestStatus(a) === "technical_exam_pending").length,
+      contract_signing_pending: allOppApps.filter((a) => getLatestStatus(a) === "contract_signing_pending").length,
       hired: allOppApps.filter((a) =>
         ["hired", "started_job", "started_internship"].includes(getLatestStatus(a)),
       ).length,
@@ -1416,6 +1423,10 @@ export async function handleMockWorkerRequest(
       const opp = store.opportunities.find((o) => o.id === oppId);
       if (!opp) return jsonResponse({ error: "Opportunity not found" }, 404);
       Object.assign(opp, body, { updated_at: new Date().toISOString() });
+      if (body.application_link !== undefined) {
+        opp.application_type =
+          body.application_link && body.application_link !== "apply" ? "external" : "platform";
+      }
       return jsonResponse(opp);
     }
     if (method === "DELETE") {

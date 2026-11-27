@@ -21,11 +21,7 @@ const WORKER_API_URL = (
 ).replace(/\/+$/, "");
 
 export async function workerFetch(path: string, options: RequestInit = {}): Promise<Response> {
-  if (!WORKER_API_URL) {
-    if (typeof window === "undefined") {
-      const { handleMockWorkerRequest } = await import("@/lib/mock-worker");
-      return handleMockWorkerRequest(path, options);
-    }
+  if (typeof window !== "undefined") {
     return fetch(`/api/worker${path}`, {
       ...options,
       credentials: "include",
@@ -36,42 +32,37 @@ export async function workerFetch(path: string, options: RequestInit = {}): Prom
     });
   }
 
-  if (typeof window === "undefined") {
-    const serverHeaders: Record<string, string> = {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    };
-    if (process.env.WORKER_API_KEY) {
-      serverHeaders["X-API-Key"] = process.env.WORKER_API_KEY;
-    }
-    try {
-      const { cookies } = await import("next/headers");
-      const cookieStore = await cookies();
-      const cookieStr = cookieStore.toString();
-      if (cookieStr) serverHeaders.cookie = cookieStr;
-      const token = cookieStore.get("sb-access-token")?.value;
-      if (token) serverHeaders.Authorization = `Bearer ${token}`;
-    } catch {
-      // Outside request context (e.g. build time)
-    }
+  if (!WORKER_API_URL) {
+    const { handleMockWorkerRequest } = await import("@/lib/mock-worker");
+    return handleMockWorkerRequest(path, options);
+  }
 
-    return fetch(`${WORKER_API_URL}${path}`, {
-      ...options,
-      headers: {
-        ...serverHeaders,
-        ...options.headers,
-      },
-      cache: options.cache ?? "no-store",
-    });
+  const serverHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "User-Agent": "Techinika-OrgCMS/1.0",
+  };
+  if (process.env.WORKER_API_KEY) {
+    serverHeaders["X-API-Key"] = process.env.WORKER_API_KEY;
+  }
+  try {
+    const { cookies } = await import("next/headers");
+    const cookieStore = await cookies();
+    const cookieStr = cookieStore.toString();
+    if (cookieStr) serverHeaders.cookie = cookieStr;
+    const token = cookieStore.get("sb-access-token")?.value;
+    if (token) serverHeaders.Authorization = `Bearer ${token}`;
+  } catch {
+    // Outside request context (e.g. build time)
   }
 
   return fetch(`${WORKER_API_URL}${path}`, {
     ...options,
-    credentials: "include",
     headers: {
-      "Content-Type": "application/json",
+      ...serverHeaders,
       ...options.headers,
     },
+    cache: options.cache ?? "no-store",
   });
 }
 

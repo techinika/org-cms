@@ -14,6 +14,8 @@ import {
   Save,
   Tags,
   FileText,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { FeaturedStartup, Industry } from "@/types/company";
 import { getCompanyBySlug, updateCompany, removeUserCompany, getAllIndustries, getCompanyIndustries, setCompanyIndustries, isUserCompanyMember } from "@/lib/worker";
@@ -38,6 +40,7 @@ export default function CompanyProfilePage({
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showPublishModal, setShowPublishModal] = useState(false);
   const [formData, setFormData] = useState({
     name: "",
     description: "",
@@ -46,6 +49,8 @@ export default function CompanyProfilePage({
     country: "",
     location: "",
     tags: "",
+    seo_title: "",
+    seo_description: "",
   });
   const [industries, setIndustries] = useState<Industry[]>([]);
   const [selectedIndustryIds, setSelectedIndustryIds] = useState<string[]>([]);
@@ -94,6 +99,8 @@ export default function CompanyProfilePage({
         country: data.country || "",
         location: data.location || "",
         tags: data.tags || "",
+        seo_title: data.seo_title || "",
+        seo_description: data.seo_description || "",
       });
       setIndustries(industriesData || []);
 
@@ -175,6 +182,19 @@ export default function CompanyProfilePage({
 
   const handleSave = () => saveCompany({});
 
+  const isCompanyPublished =
+    company?.is_published === true || company?.status === "published";
+
+  const handleTogglePublish = async () => {
+    if (!company) return;
+    const nextPublished = !isCompanyPublished;
+    await saveCompany({
+      is_published: nextPublished,
+      status: nextPublished ? "published" : "draft",
+    });
+    setShowPublishModal(false);
+  };
+
   const handleLeaveCompany = async () => {
     if (!company || !user) return;
     const { error } = await removeUserCompany(user.id, company.id);
@@ -236,7 +256,7 @@ export default function CompanyProfilePage({
                   <div className="w-24 h-24 rounded-2xl bg-white border-4 border-white shadow-lg flex items-center justify-center overflow-hidden">
                     {isUploading ? (
                       <Loader2 className="w-8 h-8 text-gray-300 animate-spin" />
-                    ) : company.image_ref ? (
+                    ) : company.logo_url || company.image_ref ? (
                       <CompanyLogo company={company} size="lg" className="w-full h-full rounded-xl" />
                     ) : (
                       <Building2 className="w-10 h-10 text-gray-300" />
@@ -271,16 +291,38 @@ export default function CompanyProfilePage({
                   )}
                 </div>
               </div>
-              {isDirectMember && (
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPublishModal(true)}
+                  disabled={isSaving}
+                  className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl transition-colors border disabled:opacity-50 ${
+                    isCompanyPublished
+                      ? "text-amber-700 bg-amber-50 hover:bg-amber-100 border-amber-200"
+                      : "text-green-700 bg-green-50 hover:bg-green-100 border-green-200"
+                  }`}
+                >
+                  {isCompanyPublished ? (
+                    <>
+                      <EyeOff className="w-4 h-4" />
+                      Unpublish
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-4 h-4" />
+                      Publish
+                    </>
+                  )}
+                </button>
+                {isDirectMember && (
                   <button
                     onClick={() => setShowDeleteModal(true)}
                     className="px-4 py-2 text-sm text-red-600 hover:text-red-700 hover:bg-red-50 rounded-xl transition-colors border border-red-200"
                   >
                     Leave Company
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             <div className="grid gap-6">
@@ -472,6 +514,30 @@ export default function CompanyProfilePage({
               <div className="space-y-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                    SEO Title
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.seo_title}
+                    onChange={(e) => setFormData({ ...formData, seo_title: e.target.value })}
+                    placeholder="Custom search engine title"
+                    className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-[#3182ce]/20 focus:border-[#3182ce] outline-none transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                    SEO Description
+                  </label>
+                  <textarea
+                    value={formData.seo_description}
+                    onChange={(e) => setFormData({ ...formData, seo_description: e.target.value })}
+                    rows={3}
+                    placeholder="Brief meta description for search results..."
+                    className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-[#3182ce]/20 focus:border-[#3182ce] outline-none transition-all resize-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1.5">
                     <Tags className="w-4 h-4 inline mr-1" /> Tags
                   </label>
                   <input
@@ -496,6 +562,22 @@ export default function CompanyProfilePage({
           confirmLabel="Leave Company"
           onConfirm={handleLeaveCompany}
           onCancel={() => setShowDeleteModal(false)}
+        />
+      )}
+
+      {showPublishModal && (
+        <ConfirmationModal
+          isOpen={showPublishModal}
+          title={isCompanyPublished ? "Unpublish Company" : "Publish Company"}
+          message={
+            isCompanyPublished
+              ? `Hide "${company.name}" from public listings and set it to draft?`
+              : `Make "${company.name}" visible in public company listings?`
+          }
+          confirmLabel={isCompanyPublished ? "Unpublish" : "Publish"}
+          variant={isCompanyPublished ? "warning" : "info"}
+          onConfirm={handleTogglePublish}
+          onCancel={() => setShowPublishModal(false)}
         />
       )}
     </div>
